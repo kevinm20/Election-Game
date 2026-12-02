@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-import javax.swing.JOptionPane;
 
 /*
  * CardData v11.2.
@@ -36,7 +35,7 @@ public class CardData {
 
     private static final String CANDIDATE_FILE = "files/candidates.TSV";
     private static final String CANDIDATE_FILE_JAR_PREFIX = "resources/files/candidates.TSV";
-    private static List<President> cachedCandidates = null;
+    private static CandidateCatalog catalog;
     private static String candidateLoadError = null;
     private static String candidateDataSource = null;
 
@@ -69,22 +68,48 @@ public class CardData {
      *********************** CANDIDATE TSV LOADER **************************************************************************
      ************************************************************************************************************************/
 
-    private static List<President> getCandidateCache() {
-        if (cachedCandidates == null) {
-            cachedCandidates = loadCandidatesFromTSV();
+    private static final class CandidateCatalog {
+        final List<President> all;
+        final List<President> basePresidents = new ArrayList<>();
+        final List<President> nonPresidents = new ArrayList<>();
+        final List<President> generational = new ArrayList<>();
+        final List<President> memes = new ArrayList<>();
+
+        CandidateCatalog(List<President> candidates) {
+            all = candidates;
+            for (President card : candidates) {
+                boolean meme = card.hasTag("Meme Card");
+                boolean generation = card.hasTag("Generational");
+                if (meme) {
+                    memes.add(card);
+                }
+                if (generation) {
+                    generational.add(card);
+                }
+                if (!meme && !generation) {
+                    if (card.hasTag("President")) {
+                        basePresidents.add(card);
+                    } else {
+                        nonPresidents.add(card);
+                    }
+                }
+            }
         }
-        return cachedCandidates;
     }
 
-    /**
-     * Clears and reloads candidate data from candidates.TSV. This is mostly useful
-     * for debugging/data cleanup while the game is open.
-     */
-    public static void reloadCandidateData() {
-        cachedCandidates = null;
+    private static synchronized CandidateCatalog getCatalog() {
+        if (catalog == null) {
+            catalog = new CandidateCatalog(loadCandidatesFromTSV());
+        }
+        return catalog;
+    }
+
+    /** Rebuilds the preset groups from the current candidates.TSV. */
+    public static synchronized void reloadCandidateData() {
+        catalog = null;
         candidateLoadError = null;
         candidateDataSource = null;
-        getCandidateCache();
+        getCatalog();
     }
 
     private static List<President> loadCandidatesFromTSV() {
@@ -320,24 +345,6 @@ public class CardData {
         return president != null && normalize(president.toString()).equals(normalize(name));
     }
 
-    private static boolean isMemeCard(President president) {
-        return president != null && president.hasTag("Meme Card");
-    }
-
-    private static boolean isGenerationalCard(President president) {
-        return president != null && president.hasTag("Generational");
-    }
-
-    private static boolean isBasePresident(President president) {
-        return president != null && president.hasTag("President")
-                && !isMemeCard(president) && !isGenerationalCard(president);
-    }
-
-    private static boolean isBaseNonPresident(President president) {
-        return president != null && !president.hasTag("President")
-                && !isMemeCard(president) && !isGenerationalCard(president);
-    }
-
     private static boolean isReplacedByGenerationalVersion(President president) {
         if (president == null) {
             return false;
@@ -350,48 +357,8 @@ public class CardData {
         return false;
     }
 
-    private static List<President> getBasePresidents() {
-        ArrayList<President> result = new ArrayList<President>();
-        for (President president : getCandidateCache()) {
-            if (isBasePresident(president)) {
-                result.add(president);
-            }
-        }
-        return result;
-    }
-
-    private static List<President> getBaseNonPresidents() {
-        ArrayList<President> result = new ArrayList<President>();
-        for (President president : getCandidateCache()) {
-            if (isBaseNonPresident(president)) {
-                result.add(president);
-            }
-        }
-        return result;
-    }
-
-    private static List<President> getMemeCards() {
-        ArrayList<President> result = new ArrayList<President>();
-        for (President president : getCandidateCache()) {
-            if (isMemeCard(president)) {
-                result.add(president);
-            }
-        }
-        return result;
-    }
-
-    private static List<President> getGenerationalCards() {
-        ArrayList<President> result = new ArrayList<President>();
-        for (President president : getCandidateCache()) {
-            if (isGenerationalCard(president)) {
-                result.add(president);
-            }
-        }
-        return result;
-    }
-
     private static President findCandidateByName(String name) {
-        for (President president : getCandidateCache()) {
+        for (President president : getCatalog().all) {
             if (hasName(president, name)) {
                 return president;
             }
@@ -892,19 +859,6 @@ public class CardData {
         return filtered;
     }
 
-    private static List<President> getCardsAtOrAbove(List<President> source, double minRate) {
-        ArrayList<President> result = new ArrayList<President>();
-        if (source == null) {
-            return result;
-        }
-        for (President president : source) {
-            if (president != null && president.getWeightedAve() >= minRate) {
-                result.add(president);
-            }
-        }
-        return result;
-    }
-
     private static void addRandomCards(List<President> destination, List<President> source, int count) {
         if (destination == null || source == null || count <= 0) {
             return;
@@ -927,70 +881,64 @@ public class CardData {
     public static List<President> getPresidents(String preset, String[] tags, double minRate) {
         String selectedPreset = preset == null ? "standard" : preset.trim().toLowerCase(Locale.US);
 
-        List<President> presidents = getBasePresidents();
-        List<President> nonpresidents = getBaseNonPresidents();
-        List<President> meme = getMemeCards();
-        List<President> generational = getGenerationalCards();
+        CandidateCatalog cards = getCatalog();
 
         if (selectedPreset.equals("generational")) {
             ArrayList<President> pool = new ArrayList<President>();
-            for (President president : presidents) {
+            for (President president : cards.basePresidents) {
                 if (!isReplacedByGenerationalVersion(president)) {
                     pool.add(president);
                 }
             }
-            pool.addAll(generational);
-            pool.addAll(nonpresidents);
+            pool.addAll(cards.generational);
+            pool.addAll(cards.nonPresidents);
             return shuffleAndReturnFiltered(pool, minRate);
         }
 
         if (selectedPreset.equals("expanded")) {
-            ArrayList<President> pool = new ArrayList<President>(presidents);
-            addRandomCards(pool, getCardsAtOrAbove(nonpresidents, 4.0), 54);
+            ArrayList<President> pool = new ArrayList<>(cards.basePresidents);
+            addRandomCards(pool, filterPresidentsByMinRating(cards.nonPresidents, 4.0), 54);
             return shuffleAndReturnFiltered(pool, minRate);
         } else if (selectedPreset.equals("full")) {
-            ArrayList<President> pool = new ArrayList<President>(presidents);
-            pool.addAll(nonpresidents);
+            ArrayList<President> pool = new ArrayList<>(cards.basePresidents);
+            pool.addAll(cards.nonPresidents);
             return shuffleAndReturnFiltered(pool, minRate);
         } else if (selectedPreset.equals("memes")) {
-            ArrayList<President> pool = new ArrayList<President>(presidents);
-            pool.addAll(nonpresidents);
-            pool.addAll(meme);
+            ArrayList<President> pool = new ArrayList<>(cards.basePresidents);
+            pool.addAll(cards.nonPresidents);
+            pool.addAll(cards.memes);
             return shuffleAndReturnFiltered(pool, minRate);
         } else if (selectedPreset.equals("standard")) {
-            ArrayList<President> pool = new ArrayList<President>(presidents);
-            addRandomCards(pool, getCardsAtOrAbove(nonpresidents, 4.0), 6);
+            ArrayList<President> pool = new ArrayList<>(cards.basePresidents);
+            addRandomCards(pool, filterPresidentsByMinRating(cards.nonPresidents, 4.0), 6);
             return shuffleAndReturnFiltered(pool, minRate);
         }
 
         if (selectedPreset.equals("custom") && (!remembered)) {
-            List<President> custom = buildCustomPresidentPool(tags, minRate, presidents, nonpresidents, meme);
+            List<President> custom = buildCustomPresidentPool(tags, minRate, cards);
             minRateRem = minRate;
             tagsRem = tags == null ? null : tags.clone();
             remembered = true;
             return custom;
         } else if (selectedPreset.equals("custom") && remembered) {
-            return buildCustomPresidentPool(tagsRem, minRateRem, presidents, nonpresidents, meme);
+            return buildCustomPresidentPool(tagsRem, minRateRem, cards);
         }
 
         // Legacy default branch: base presidents plus a small random splash of
         // non-presidents, then apply minRate and shuffle.
-        ArrayList<President> pool = new ArrayList<President>(presidents);
-        addRandomCards(pool, nonpresidents, 7);
+        ArrayList<President> pool = new ArrayList<>(cards.basePresidents);
+        addRandomCards(pool, cards.nonPresidents, 7);
         return shuffleAndReturnFiltered(pool, minRate);
     }
 
     private static List<President> buildCustomPresidentPool(
             String[] tags,
             double minRate,
-            List<President> presidents,
-            List<President> nonpresidents,
-            List<President> meme
+            CandidateCatalog cards
     ) {
-        List<President> custom = new ArrayList<President>();
-        custom.addAll(presidents);
-        custom.addAll(nonpresidents);
-        custom.addAll(meme);
+        List<President> custom = new ArrayList<>(cards.basePresidents);
+        custom.addAll(cards.nonPresidents);
+        custom.addAll(cards.memes);
 
         ArrayList<President> filtered = new ArrayList<President>();
         boolean hasTags = tags != null && tags.length > 0;
@@ -1008,14 +956,13 @@ public class CardData {
         // Fill in the minimum amount of cards. The actual amount for this might need to change.
         if (filtered.size() < 20) {
             int needed = 20 - filtered.size();
-            for (int i = 0; i < needed && i < presidents.size(); i++) {
-                filtered.add(presidents.get(i));
+            for (int i = 0; i < needed && i < cards.basePresidents.size(); i++) {
+                filtered.add(cards.basePresidents.get(i));
             }
-            JOptionPane.showMessageDialog(
+            CustomDialog.showCustomDialog(
                     null,
                     "Error: Not enough cards for current filter. A few more cards have been added.",
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE
+                    "files/errortitle.PNG", new String[] { "Ok" }, "error", 0.6, 1.0
             );
         }
 
@@ -1026,12 +973,13 @@ public class CardData {
      * Old no-argument function preserved for legacy ElectionGame flows.
      */
     public static List<President> getPresidents() {
-        List<President> presidents = getBasePresidents();
+        CandidateCatalog cards = getCatalog();
+        List<President> presidents = new ArrayList<>(cards.basePresidents);
         if (expanded || standard) {
-            presidents.addAll(getBaseNonPresidents());
+            presidents.addAll(cards.nonPresidents);
         }
         if (memes) {
-            presidents.addAll(getMemeCards());
+            presidents.addAll(cards.memes);
         }
         return presidents;
     }
@@ -1040,7 +988,7 @@ public class CardData {
         List<President> presidents = new ArrayList<President>();
         President barry = findCandidateByName("Barry Goldwater");
         if (barry == null) {
-            List<President> fallback = getCandidateCache();
+            List<President> fallback = getCatalog().all;
             if (!fallback.isEmpty()) {
                 barry = fallback.get(0);
             }
@@ -1060,14 +1008,14 @@ public class CardData {
      * meme, and generational cards. The cache itself is never exposed.
      */
     public static List<President> getAllCandidates() {
-        ArrayList<President> result = new ArrayList<President>(getCandidateCache());
+        ArrayList<President> result = new ArrayList<President>(getCatalog().all);
         Collections.shuffle(result);
         return result;
     }
 
     public static List<President> getCandidatesByTag(String tag) {
         ArrayList<President> result = new ArrayList<President>();
-        for (President candidate : getCandidateCache()) {
+        for (President candidate : getCatalog().all) {
             if (candidate.hasTag(tag)) {
                 result.add(candidate);
             }
@@ -1103,7 +1051,7 @@ public class CardData {
             return result;
         }
 
-        for (President candidate : getCandidateCache()) {
+        for (President candidate : getCatalog().all) {
             String value = "";
             if ("era".equals(field)) {
                 value = candidate.getEra();
@@ -1127,7 +1075,7 @@ public class CardData {
 
     public static List<String> getAllTags() {
         ArrayList<String> tags = new ArrayList<String>();
-        for (President candidate : getCandidateCache()) {
+        for (President candidate : getCatalog().all) {
             String[] candidateTags = candidate.getTags();
             for (String tag : candidateTags) {
                 addStringIfMissing(tags, tag);
@@ -1159,7 +1107,7 @@ public class CardData {
 
     private static List<String> getAllValuesForField(String field) {
         ArrayList<String> values = new ArrayList<String>();
-        for (President candidate : getCandidateCache()) {
+        for (President candidate : getCatalog().all) {
             String value = "";
             if ("era".equals(field)) {
                 value = candidate.getEra();
@@ -1197,14 +1145,15 @@ public class CardData {
 
     public static String getCandidateDataAudit() {
         StringBuilder sb = new StringBuilder();
-        List<President> all = getCandidateCache();
+        CandidateCatalog cards = getCatalog();
+        List<President> all = cards.all;
         sb.append("Candidate data file: ").append(CANDIDATE_FILE).append("\n");
         sb.append("Candidate data source: ").append(candidateDataSource == null ? "(not loaded)" : candidateDataSource).append("\n");
         sb.append("Loaded candidates: ").append(all.size()).append("\n");
-        sb.append("Base presidents: ").append(getBasePresidents().size()).append("\n");
-        sb.append("Base non-presidents: ").append(getBaseNonPresidents().size()).append("\n");
-        sb.append("Generational cards: ").append(getGenerationalCards().size()).append("\n");
-        sb.append("Meme cards: ").append(getMemeCards().size()).append("\n");
+        sb.append("Base presidents: ").append(cards.basePresidents.size()).append("\n");
+        sb.append("Base non-presidents: ").append(cards.nonPresidents.size()).append("\n");
+        sb.append("Generational cards: ").append(cards.generational.size()).append("\n");
+        sb.append("Meme cards: ").append(cards.memes.size()).append("\n");
 
         appendCountByField(sb, "Regions", "region", all);
         appendCountByField(sb, "Eras", "era", all);

@@ -6,15 +6,23 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Scanner;
+import java.util.TreeMap;
+import java.util.WeakHashMap;
 
 /**
  * Campaign Mode engine / console testbed.
@@ -24,58 +32,70 @@ import java.util.Scanner;
  * interface on top of the same logic.
  */
 public class CampaignMode implements Runnable {
+    // One-shot handoff from settlement to the Campaign results screen, including simulated matches.
+    private CampaignMatchResult settledMatch;
+    private MatchEdition settledEdition;
 
-    private static final int STARTING_POLITICAL_CAPITAL = 25000;
+    MatchEdition takeSettledEdition() {
+        MatchEdition edition = settledEdition;
+        settledEdition = null;
+        return edition;
+    }
+    CampaignMatchResult takeSettledMatch() {
+        CampaignMatchResult match = settledMatch;
+        settledMatch = null;
+        return match;
+    }
 
-    private static final int ERA_PROSPECT_PACK_CARD_COUNT = 5;
-    private static final int ERA_PROSPECT_PACK_COST = 60000;
-    private static final double ERA_PROSPECT_PACK_MIN_RATING = 0.0;
-    private static final double ERA_PROSPECT_PACK_MAX_RATING = 3.99;
 
-    private static final int TAG_PROSPECT_PACK_CARD_COUNT = ERA_PROSPECT_PACK_CARD_COUNT;
-    private static final int TAG_PROSPECT_PACK_COST = ERA_PROSPECT_PACK_COST;
-    private static final double TAG_PROSPECT_PACK_MIN_RATING = ERA_PROSPECT_PACK_MIN_RATING;
-    private static final double TAG_PROSPECT_PACK_MAX_RATING = ERA_PROSPECT_PACK_MAX_RATING;
+    private static final int STARTING_POLITICAL_CAPITAL = CampaignEconomy.STARTING_POLITICAL_CAPITAL;
 
-    private static final int STATE_TRAIL_PACK_CARD_COUNT = 1;
-    private static final int STATE_TRAIL_PACK_COST = 40000;
-    private static final double STATE_TRAIL_PACK_MIN_RATING = 0.0;
-    private static final double STATE_TRAIL_PACK_MAX_RATING = 10.0;
+    private static final int ERA_PROSPECT_PACK_CARD_COUNT = CampaignEconomy.ERA_PROSPECT_PACK.getCardCount();
+    private static final int ERA_PROSPECT_PACK_COST = CampaignEconomy.ERA_PROSPECT_PACK.getCostPC();
+    private static final double ERA_PROSPECT_PACK_MIN_RATING = CampaignEconomy.ERA_PROSPECT_PACK.getMinRating();
+    private static final double ERA_PROSPECT_PACK_MAX_RATING = CampaignEconomy.ERA_PROSPECT_PACK.getMaxRating();
 
-    private static final int IDEOLOGY_STAR_PACK_CARD_COUNT = 1;
-    private static final int IDEOLOGY_STAR_PACK_COST = 70000;
-    private static final double IDEOLOGY_STAR_PACK_MIN_RATING = 3.5;
-    private static final double IDEOLOGY_STAR_PACK_MAX_RATING = 10.0;
+    private static final int TAG_PROSPECT_PACK_CARD_COUNT = CampaignEconomy.TAG_PROSPECT_PACK.getCardCount();
+    private static final int TAG_PROSPECT_PACK_COST = CampaignEconomy.TAG_PROSPECT_PACK.getCostPC();
+    private static final double TAG_PROSPECT_PACK_MIN_RATING = CampaignEconomy.TAG_PROSPECT_PACK.getMinRating();
+    private static final double TAG_PROSPECT_PACK_MAX_RATING = CampaignEconomy.TAG_PROSPECT_PACK.getMaxRating();
 
-    private static final int EASY_WIN_REWARD_PC = 15000;
-    private static final int EASY_LOSS_REWARD_PC = 5000;
+    private static final int STATE_TRAIL_PACK_CARD_COUNT = CampaignEconomy.STATE_CAMPAIGN_TRAIL_PACK.getCardCount();
+    private static final int STATE_TRAIL_PACK_COST = CampaignEconomy.STATE_CAMPAIGN_TRAIL_PACK.getCostPC();
+    private static final double STATE_TRAIL_PACK_MIN_RATING = CampaignEconomy.STATE_CAMPAIGN_TRAIL_PACK.getMinRating();
+    private static final double STATE_TRAIL_PACK_MAX_RATING = CampaignEconomy.STATE_CAMPAIGN_TRAIL_PACK.getMaxRating();
 
-    private static final int MEDIUM_WIN_REWARD_PC = 25000;
-    private static final int MEDIUM_LOSS_REWARD_PC = 10000;
+    private static final int IDEOLOGY_STAR_PACK_CARD_COUNT = CampaignEconomy.IDEOLOGY_STAR_PACK.getCardCount();
+    private static final int IDEOLOGY_STAR_PACK_COST = CampaignEconomy.IDEOLOGY_STAR_PACK.getCostPC();
+    private static final double IDEOLOGY_STAR_PACK_MIN_RATING = CampaignEconomy.IDEOLOGY_STAR_PACK.getMinRating();
+    private static final double IDEOLOGY_STAR_PACK_MAX_RATING = CampaignEconomy.IDEOLOGY_STAR_PACK.getMaxRating();
 
-    private static final int HARD_WIN_REWARD_PC = 50000;
-    private static final int HARD_LOSS_REWARD_PC = 10000;
+    private static final int EASY_WIN_REWARD_PC = CampaignEconomy.EASY_WIN_REWARD_PC;
+    private static final int EASY_LOSS_REWARD_PC = CampaignEconomy.EASY_LOSS_REWARD_PC;
+
+    private static final int MEDIUM_WIN_REWARD_PC = CampaignEconomy.MEDIUM_WIN_REWARD_PC;
+    private static final int MEDIUM_LOSS_REWARD_PC = CampaignEconomy.MEDIUM_LOSS_REWARD_PC;
+
+    private static final int HARD_WIN_REWARD_PC = CampaignEconomy.HARD_WIN_REWARD_PC;
+    private static final int HARD_LOSS_REWARD_PC = CampaignEconomy.HARD_LOSS_REWARD_PC;
 
     // The simulated human/player side should play competently but not perfectly.
-    private static final double PLAYER_SIM_AI_DIFFICULTY = 0.65;
+    private static final double PLAYER_SIM_AI_DIFFICULTY = CampaignEconomy.PLAYER_SIM_AI_DIFFICULTY;
 
-    private static final double EASY_CPU_AI_DIFFICULTY = 0.50;
-    private static final double MEDIUM_CPU_AI_DIFFICULTY = 0.65;
-    private static final double HARD_CPU_AI_DIFFICULTY = 0.80;
+    private static final double EASY_CPU_AI_DIFFICULTY = CampaignEconomy.EASY_CPU_AI_DIFFICULTY;
+    private static final double MEDIUM_CPU_AI_DIFFICULTY = CampaignEconomy.MEDIUM_CPU_AI_DIFFICULTY;
+    private static final double HARD_CPU_AI_DIFFICULTY = CampaignEconomy.HARD_CPU_AI_DIFFICULTY;
 
-    private static final double EASY_CPU_MIN_RATING = 0.0;
-    private static final double MEDIUM_CPU_MIN_RATING = 3.0;
-    private static final double HARD_CPU_MIN_RATING = 5.0;
+    private static final double EASY_CPU_MIN_RATING = CampaignEconomy.EASY_CPU_MIN_RATING;
+    private static final double MEDIUM_CPU_MIN_RATING = CampaignEconomy.MEDIUM_CPU_MIN_RATING;
+    private static final double HARD_CPU_MIN_RATING = CampaignEconomy.HARD_CPU_MIN_RATING;
 
-    // v10.2: Era tournament CPU decks should not be built from pure junk pools
-    // in content-rich eras, but should still fall back safely in thin eras.
-    private static final double TOURNAMENT_ROUND_1_CPU_MIN_RATING = 1.0;
-    private static final double TOURNAMENT_ROUND_2_CPU_MIN_RATING = 2.0;
-    private static final double TOURNAMENT_ROUND_3_CPU_MIN_RATING = 3.0;
+    private static final double DUPLICATE_SALE_PERCENT = CampaignEconomy.STORE_DUPLICATE_SALE_PERCENT;
 
-    private static final double DUPLICATE_SALE_PERCENT = 0.25;
-
-    private static final String SAVE_VERSION = "CAMPAIGN_CLASH_SAVE_V4";
+    private static final String SAVE_VERSION = "CAMPAIGN_CLASH_SAVE_V7";
+    private static final String SAVE_VERSION_V6 = "CAMPAIGN_CLASH_SAVE_V6";
+    private static final String SAVE_VERSION_V5 = "CAMPAIGN_CLASH_SAVE_V5";
+    private static final String SAVE_VERSION_V4 = "CAMPAIGN_CLASH_SAVE_V4";
     private static final String SAVE_VERSION_V3 = "CAMPAIGN_CLASH_SAVE_V3";
     private static final String SAVE_VERSION_V2 = "CAMPAIGN_CLASH_SAVE_V2";
     private static final String SAVE_VERSION_V1 = "CAMPAIGN_CLASH_SAVE_V1";
@@ -86,27 +106,38 @@ public class CampaignMode implements Runnable {
     // v9.1: Rotation is aligned to local clock windows: 12/3/6/9, not UTC epoch windows.
     private static final int MAX_SAVE_SLOTS = 3;
 
-    private static final int ACTIVE_TOURNAMENT_ERA_COUNT = 3;
-    private static final int ACTIVE_TOURNAMENT_TAG_COUNT = 3;
-    private static final long TOURNAMENT_ROTATION_MILLIS = 3L * 60L * 60L * 1000L;
-    private static final long TOURNAMENT_ROTATION_WARNING_MILLIS = 15L * 60L * 1000L;
-    private static final int FIRST_TOURNAMENT_TITLE_BONUS_PC = 25000;
+    private static final int ACTIVE_TOURNAMENT_ERA_COUNT = CampaignEconomy.ACTIVE_TOURNAMENT_ERA_COUNT;
+    private static final int ACTIVE_TOURNAMENT_TAG_COUNT = CampaignEconomy.ACTIVE_TOURNAMENT_TAG_COUNT;
+    private static final long TOURNAMENT_ROTATION_MILLIS = CampaignEconomy.TOURNAMENT_ROTATION_MILLIS;
+    private static final long TOURNAMENT_ROTATION_WARNING_MILLIS = CampaignEconomy.TOURNAMENT_ROTATION_WARNING_MILLIS;
+    private static final int FIRST_TOURNAMENT_TITLE_BONUS_PC = CampaignEconomy.FIRST_TOURNAMENT_TITLE_BONUS_PC;
+    private static final int FIRST_TOURNAMENT_TITLE_CHAMPION_CARDS =
+            CampaignEconomy.FIRST_TOURNAMENT_TITLE_CHAMPION_CARDS;
 
-    private static final int LEAGUE_REWARD_PACK_CARD_COUNT = 1;
-    private static final double LEAGUE_REWARD_PACK_MAX_RATING = 10.0;
-    private static final double LEAGUE_DUPLICATE_SALE_PERCENT = 1.0;
+    private static final int LEAGUE_REWARD_PACK_CARD_COUNT = CampaignEconomy.LEAGUE_REWARD_PACK_CARD_COUNT;
+    private static final double LEAGUE_REWARD_PACK_MAX_RATING = CampaignEconomy.LEAGUE_REWARD_PACK_MAX_RATING;
+    private static final double LEAGUE_DUPLICATE_SALE_PERCENT = CampaignEconomy.LEAGUE_DUPLICATE_SALE_PERCENT;
 
     private static final String SAVE_DIRECTORY_PATH = "files/campaign_saves";
     private static final String SAVE_FILE_PREFIX = "campaign_slot_";
     private static final String SAVE_FILE_SUFFIX = ".TXT";
     private static final String ACTIVE_SLOT_FILE_PATH = "files/campaign_saves/active_slot.TXT";
 
+    // v15.2: each slot keeps one rolling automatic rollback copy. Manual exports
+    // are timestamped and retained separately in the same backup directory.
+    private static final String SAVE_BACKUP_DIRECTORY_PATH =
+            SAVE_DIRECTORY_PATH + File.separator + "backups";
+    private static final String AUTO_BACKUP_FILE_SUFFIX = "_automatic_backup.TXT";
+
     // Legacy single-save path used before v8.0. If it exists and slot 1 is empty,
     // CampaignMode can migrate it into slot 1 so old progress is not lost.
     private static final String LEGACY_SAVE_FILE_PATH = "files/campaignsave.TXT";
+    private static final File LEGACY_IMPORT_MARKER = new File(SAVE_DIRECTORY_PATH, "legacy_import_complete");
 
     private CampaignPlayer player;
     private List<President> allPresidents;
+    private final Map<String, List<President>> statePackPools = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    private final Map<String, List<President>> ideologyPackPools = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private List<CampaignTournament> eraTournaments;
     private List<CampaignTournament> tagTournaments;
     private List<CampaignLeagueDivision> leagueDivisions;
@@ -115,6 +146,122 @@ public class CampaignMode implements Runnable {
 
     private CampaignMatchConfig pendingPlayableMatchConfig;
     private long pendingPlayableMatchStartedAtMillis;
+
+    /** One slot owns one bracket and one ordered set of card editions until it ends. */
+    private static final class TournamentRun {
+        private final CampaignTournament tournament;
+        private final List<President> deck;
+        private final int round;
+
+        private final boolean sweepStillPossible;
+
+        private TournamentRun(CampaignTournament tournament, List<President> deck, int round, boolean sweepStillPossible) {
+            this.tournament = tournament;
+            this.deck = Collections.unmodifiableList(new ArrayList<President>(deck));
+            this.round = round;
+            this.sweepStillPossible = sweepStillPossible;
+        }
+    }
+
+    private TournamentRun tournamentRun;
+    private CampaignTournamentFinish tournamentReview;
+
+    synchronized CampaignTournamentFinish getPendingTournamentFinish() {
+        return tournamentReview != null && tournamentReview.isFinished() ? tournamentReview : null;
+    }
+
+    synchronized boolean prepareTournamentFinishReveal(CampaignTournamentFinish expected) {
+        if (expected == null || expected != getPendingTournamentFinish() || expected.getFinalPacks().isEmpty()) {
+            return false;
+        }
+        if (!openedPacks.equals(expected.getFinalPacks())) {
+            // Restoring the actual pulls never reopens an expired quicksell offer.
+            beginPackReveal();
+            openedPacks.addAll(expected.getFinalPacks());
+        }
+        return true;
+    }
+
+    synchronized boolean dismissTournamentFinish(CampaignTournamentFinish expected) {
+        if (expected == null || expected != getPendingTournamentFinish()) return false;
+        tournamentReview = null;
+        if (autosaveCampaign()) return true;
+        tournamentReview = expected;
+        return false;
+    }
+    // Match IDs repeat across attempts. Bind issued configs to this exact bracket round.
+    private final Map<CampaignMatchConfig, TournamentRun> tournamentMatchRounds = new WeakHashMap<>();
+
+    public CampaignTournament getActiveTournament() {
+        return tournamentRun == null ? null : tournamentRun.tournament;
+    }
+
+    public int getNextTournamentRound() {
+        return tournamentRun == null ? 1 : tournamentRun.round;
+    }
+
+    public List<President> getLockedTournamentDeck() {
+        return tournamentRun == null ? new ArrayList<President>() : new ArrayList<President>(tournamentRun.deck);
+    }
+
+    private boolean canStartTournamentRound(CampaignTournament tournament, int round) {
+        if (tournament == null || hasPendingPlayableMatch() || hasUnsettledResult()) {
+            System.out.println("A tournament round cannot start while a match result is outstanding.");
+            return false;
+        }
+        if (tournamentRun != null) {
+            if (tournamentRun.tournament.equals(tournament) && tournamentRun.round == round) {
+                return true;
+            }
+            System.out.println("Continue Round " + tournamentRun.round + " of "
+                    + tournamentRun.tournament.getTournamentName() + " first.");
+            return false;
+        }
+        if (round != 1 || !isTournamentActive(tournament)) {
+            System.out.println("New runs must start in Round 1 of a tournament in the current rotation.");
+            return false;
+        }
+        if (!canEnterTournament(tournament)) {
+            System.out.println(getTournamentEligibilityText(tournament));
+            return false;
+        }
+        return true;
+    }
+
+    private void lockTournamentRun(CampaignTournament event, List<President> deck) {
+        tournamentRun = new TournamentRun(event, deck, 1, true);
+        tournamentReview = CampaignTournamentFinish.start(event, 1);
+        player.recordTournamentAttemptStarted(event.getId());
+    }
+
+    public synchronized boolean beginTournamentRun(CampaignTournament tournament) {
+        if (!canStartTournamentRound(tournament, getNextTournamentRound())) {
+            return false;
+        }
+        if (tournamentRun != null) {
+            return true;
+        }
+        RewardCheckpoint before = new RewardCheckpoint();
+        lockTournamentRun(tournament, getTournamentActiveDeck(tournament));
+        if (autosaveCampaign()) {
+            return true;
+        }
+        before.restore();
+        return false;
+    }
+
+    private boolean sameTournamentDeck(List<President> expected, List<President> actual) {
+        if (actual == null || expected.size() != actual.size()) {
+            return false;
+        }
+        for (int i = 0; i < expected.size(); i++) {
+            President card = actual.get(i);
+            if (card == null || !expected.get(i).getName().equals(card.getName())) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private CampaignPack starterElitePack;
     private CampaignPack starterMidPack;
@@ -125,6 +272,49 @@ public class CampaignMode implements Runnable {
     private CampaignPack starPack;
     private CampaignPack standardPack;
     private CampaignPack elitePack;
+    private final List<CampaignSet> sets;
+    private final List<QuicksellOffer> quicksellOffers = new ArrayList<QuicksellOffer>();
+    private StarterIntroduction starterIntroduction;
+    private CampaignPlayer observedPlayer;
+    private java.util.Set<CampaignObjective> announced;
+    private java.util.function.Consumer<java.util.Set<CampaignObjective>> achievementListener;
+
+    synchronized void observeAchievements(java.util.function.Consumer<java.util.Set<CampaignObjective>> listener) {
+        observedPlayer = player;
+        achievementListener = listener;
+        announced = player.getObjectiveProgress().completed();
+    }
+
+    private void announceSavedAchievements() {
+        if (player != observedPlayer || achievementListener == null) return;
+        java.util.Set<CampaignObjective> completed = player.getObjectiveProgress().completed();
+        completed.removeAll(announced);
+        if (!completed.isEmpty()) {
+            announced.addAll(completed);
+            achievementListener.accept(completed);
+        }
+    }
+
+    private java.util.Set<CampaignObjective> objectivesAtKickoff = Collections.emptySet();
+
+    synchronized void recordLiveRound(ObjectiveMatch match) {
+        if (!hasPendingPlayableMatch() || match == null) return;
+        player.getObjectiveProgress().finishRoundObjectives(match, this::autosaveCampaign);
+    }
+
+    StarterIntroduction getStarterIntroduction() { return starterIntroduction; }
+
+    synchronized boolean advanceStarter(StarterIntroduction expected) {
+        if (expected == null || expected != starterIntroduction) return false;
+        starterIntroduction = expected.next();
+        if (autosaveCampaign()) return true;
+        starterIntroduction = expected;
+        return false;
+    }
+
+    private final List<OpenedPack> openedPacks = new ArrayList<>();
+    private long packRevealId;
+    private int nextOfferId;
 
     /**
      * Creates a campaign with a default player name.
@@ -139,9 +329,16 @@ public class CampaignMode implements Runnable {
     public CampaignMode(String playerName) {
         player = new CampaignPlayer(playerName, 0);
         allPresidents = CardData.getPresidents("full", null, 0.0);
+        sets = Collections.unmodifiableList(CampaignSets.build(allPresidents));
         eraTournaments = CampaignTournament.buildDefaultEraTournaments();
         tagTournaments = CampaignTournament.buildDefaultTagTournaments(allPresidents);
         leagueDivisions = CampaignLeagueDivision.buildDefaultDivisions();
+        for (President card : allPresidents) {
+            if (card != null) {
+                indexPackCard(statePackPools, card.getState(), card);
+                indexPackCard(ideologyPackPools, card.getIdeology(), card);
+            }
+        }
         buildPackPresets();
         restartPlayTimeSessionClock();
     }
@@ -155,28 +352,28 @@ public class CampaignMode implements Runnable {
     }
 
     /**
-     * Defines the current hardcoded pack presets.
-     *
-     * Later, if we want, these can become data-driven pack definitions instead
-     * of hardcoded Java objects.
+     * Builds live CampaignPack objects from the centralized v14 economy
+     * definitions. CampaignEconomy owns costs/ranges; CampaignMode owns the
+     * actual card pool and pack-opening flow.
      */
     private void buildPackPresets() {
-        starterElitePack = new CampaignPack(1, 0, 5.0, 10.0, allPresidents, null);
-        starterMidPack = new CampaignPack(3, 0, 2.5, 4.0, allPresidents, null);
-        starterPack = new CampaignPack(6, 0, 0.0, 2.5, allPresidents, null);
+        starterElitePack = CampaignEconomy.STARTER_ELITE_PACK.buildPack(allPresidents);
+        starterMidPack = CampaignEconomy.STARTER_MID_PACK.buildPack(allPresidents);
+        starterPack = CampaignEconomy.STARTER_BASE_PACK.buildPack(allPresidents);
 
-        campaignTrailPack = new CampaignPack(1, 25000, 0.0, 10.0, allPresidents, null);
-        fillerPack = new CampaignPack(5, 25000, 0.0, 3.0, allPresidents, null);
-        starPack = new CampaignPack(1, 55000, 3.5, 10.0, allPresidents, null);
-        standardPack = new CampaignPack(5, 100000, 2.0, 10.0, allPresidents, null);
-        elitePack = new CampaignPack(3, 185000, 4.0, 10.0, allPresidents, null);
+        campaignTrailPack = CampaignEconomy.CAMPAIGN_TRAIL_PACK.buildPack(allPresidents);
+        fillerPack = CampaignEconomy.FILLER_PACK.buildPack(allPresidents);
+        starPack = CampaignEconomy.STAR_PACK.buildPack(allPresidents);
+        standardPack = CampaignEconomy.STANDARD_PACK.buildPack(allPresidents);
+        elitePack = CampaignEconomy.ELITE_PACK.buildPack(allPresidents);
     }
 
     /**
      * Public accessors for the Swing campaign UI.
      *
-     * CampaignMode owns the pack definitions so RunCampaignMode does not need
-     * duplicate hardcoded pack prices/ranges.
+     * CampaignMode owns live pack instances so RunCampaignMode does not need
+     * to know about card pools or pack construction. Economy numbers come from
+     * CampaignEconomy.
      */
     public CampaignPack getStarterElitePack() {
         return starterElitePack;
@@ -300,7 +497,7 @@ public class CampaignMode implements Runnable {
      * as a forfeit loss with no reward. This prevents re-rolling tournament
      * rounds by quitting mid-match.
      */
-    public boolean beginPendingPlayableMatch(CampaignMatchConfig config) {
+    public synchronized boolean beginPendingPlayableMatch(CampaignMatchConfig config) {
         if (config == null) {
             System.out.println("Could not start playable match: missing match config.");
             return false;
@@ -317,15 +514,46 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
+        if (hasPendingPlayableMatch() || hasUnsettledResult()) {
+            System.out.println("Finish the outstanding match before launching another.");
+            return false;
+        }
+        RewardCheckpoint before = null;
+        if (config.isTournamentMatch()) {
+            CampaignTournament tournament = getTournamentById(config.getTournamentId());
+            if (!canStartTournamentRound(tournament, config.getTournamentRound())) {
+                return false;
+            }
+            if (tournamentMatchRounds.containsKey(config) && tournamentMatchRounds.get(config) != tournamentRun) {
+                System.out.println("This match was prepared for an earlier tournament run.");
+                return false;
+            }
+            List<President> lockedDeck = tournamentRun == null ? getTournamentActiveDeck(tournament) : tournamentRun.deck;
+            if (!sameTournamentDeck(lockedDeck, config.getPlayerPresidentDeck())) {
+                System.out.println("This match does not use the tournament's locked deck.");
+                return false;
+            }
+            if (tournamentRun == null) {
+                before = new RewardCheckpoint();
+                lockTournamentRun(tournament, lockedDeck);
+            }
+        }
         pendingPlayableMatchConfig = config;
+        objectivesAtKickoff = player.getObjectiveProgress().completed();
         pendingPlayableMatchStartedAtMillis = System.currentTimeMillis();
 
         boolean saved = autosaveCampaign();
         if (saved) {
+            if (config.isTournamentMatch()) {
+                tournamentMatchRounds.put(config, tournamentRun);
+            }
             System.out.println("Playable match locked in: " + config.getMatchTitle() + ".");
             System.out.println("If the app closes before this match finishes, it will count as a forfeit loss.");
         } else {
             clearPendingPlayableMatchInMemory();
+            if (before != null) {
+                before.restore();
+            }
             System.out.println("Could not save the pending playable match. Match launch cancelled.");
         }
         return saved;
@@ -336,14 +564,30 @@ public class CampaignMode implements Runnable {
      * playable board actually appears. Normal completed playable matches are
      * cleared automatically when their result is applied.
      */
-    public boolean clearPendingPlayableMatch() {
+    public synchronized boolean clearPendingPlayableMatch() {
         if (!hasPendingPlayableMatch()) {
             return true;
         }
+        if (hasUnsettledResult() && unsettledResult.result.shouldApplyCampaignResult()) {
+            System.out.println("Retry the completed result before clearing its match.");
+            return false;
+        }
+        CampaignMatchConfig previous = pendingPlayableMatchConfig;
+        long started = pendingPlayableMatchStartedAtMillis;
         clearPendingPlayableMatchInMemory();
         boolean saved = autosaveCampaign();
         if (saved) {
+            if (hasUnsettledTournamentRound() && unsettledResult.result.getConfig() == previous) {
+                unsettledResult = null;
+            }
             System.out.println("Pending playable match cleared.");
+        } else {
+            pendingPlayableMatchConfig = previous;
+            pendingPlayableMatchStartedAtMillis = started;
+            if (previous.isTournamentMatch() && tournamentRun != null && !hasUnsettledTournamentRound()) {
+                CampaignMatchResult cancelled = CampaignMatchResult.cancelled(previous, "The tournament round did not launch.");
+                unsettledResult = new MatchSettlement(tournamentRun.tournament, tournamentRun.round, cancelled);
+            }
         }
         return saved;
     }
@@ -383,7 +627,8 @@ public class CampaignMode implements Runnable {
                 playerName,
                 difficulty,
                 playerDeck,
-                cpuDeck
+                cpuDeck,
+                isCustomActiveDeckMode()
         );
         return config.withExecutionMode(playable
                 ? CampaignMatchConfig.EXECUTION_MODE_PLAYABLE
@@ -396,7 +641,7 @@ public class CampaignMode implements Runnable {
      * RunCampaignMode should pass the locked tournament-entry deck here. If the
      * deck is null, CampaignMode falls back to the current best 10 era cards.
      */
-    public CampaignMatchConfig buildTournamentRoundConfig(
+    public synchronized CampaignMatchConfig buildTournamentRoundConfig(
             CampaignTournament tournament, int roundNumber,
             List<President> lockedTournamentDeck, boolean playable
     ) {
@@ -404,9 +649,12 @@ public class CampaignMode implements Runnable {
             throw new IllegalArgumentException("Tournament cannot be null.");
         }
 
-        List<President> playerDeck = lockedTournamentDeck == null
-                ? getTournamentActiveDeck(tournament)
-                : new ArrayList<President>(lockedTournamentDeck);
+        List<President> playerDeck = lockedTournamentDeck;
+        if (tournamentRun != null && tournamentRun.tournament.equals(tournament)) {
+            playerDeck = tournamentRun.deck;
+        } else if (playerDeck == null) {
+            playerDeck = getTournamentActiveDeck(tournament);
+        }
         List<President> cpuDeck = getCpuPresidentsForTournamentRound(tournament, roundNumber);
         String playerName = player == null ? "Player" : player.getName();
 
@@ -417,9 +665,13 @@ public class CampaignMode implements Runnable {
                 playerDeck,
                 cpuDeck
         );
-        return config.withExecutionMode(playable
+        config = config.withExecutionMode(playable
                 ? CampaignMatchConfig.EXECUTION_MODE_PLAYABLE
                 : CampaignMatchConfig.EXECUTION_MODE_SIMULATED);
+        if (tournamentRun != null && tournamentRun.tournament.equals(tournament) && tournamentRun.round == roundNumber) {
+            tournamentMatchRounds.put(config, tournamentRun);
+        }
+        return config;
     }
 
     public List<President> getCpuPresidentsForQuickMatch(String matchDifficulty) {
@@ -530,11 +782,7 @@ public class CampaignMode implements Runnable {
 
     /*** V13.0 LEAGUE MODE BACKEND METHODS ***/
 
-    /**
-     * League Mode uses five static divisions. The player does not choose a lower
-     * division to farm; the current division is always the highest one unlocked
-     * by collection size.
-     */
+    /** Collection size determines normal placement. Earlier divisions can be replayed for a missing title. */
     public List<CampaignLeagueDivision> getLeagueDivisions() {
         return new ArrayList<CampaignLeagueDivision>(leagueDivisions);
     }
@@ -599,14 +847,37 @@ public class CampaignMode implements Runnable {
     }
 
     public boolean canStartLeagueSeason() {
-        if (player == null || getCurrentLeagueDivision() == null) {
-            return false;
-        }
-        CampaignLeagueSeason active = getActiveLeagueSeason();
-        return active == null || active.isRewardClaimed();
+        return getCurrentLeagueDivision() != null && !hasActiveLeagueSeason()
+                && !hasPendingPlayableMatch() && !hasUnsettledResult();
     }
 
-    public boolean startLeagueSeason() {
+    public boolean canStartLeagueTrophyRun(CampaignLeagueDivision division) {
+        return eligibleLeagueTrophyDivision(division) != null;
+    }
+
+    private CampaignLeagueDivision eligibleLeagueTrophyDivision(CampaignLeagueDivision requested) {
+        if (requested == null || !canStartLeagueSeason()) {
+            return null;
+        }
+        CampaignLeagueDivision division = getLeagueDivisionById(requested.getId());
+        CampaignLeagueDivision current = getCurrentLeagueDivision();
+        if (division == null || division.getMinimumCollectionSize() >= current.getMinimumCollectionSize()
+                || getLeagueRecord(division).getTitles() > 0) {
+            return null;
+        }
+        return division;
+    }
+
+    public synchronized boolean startLeagueTrophyRun(CampaignLeagueDivision requested) {
+        CampaignLeagueDivision division = eligibleLeagueTrophyDivision(requested);
+        if (division == null) {
+            System.out.println("A trophy run is only available for an earlier division with a missing title, between seasons.");
+            return false;
+        }
+        return beginLeagueSeason(division, true);
+    }
+
+    public synchronized boolean startLeagueSeason() {
         if (player == null) {
             System.out.println("No campaign player loaded.");
             return false;
@@ -617,14 +888,21 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
-        CampaignLeagueSeason active = getActiveLeagueSeason();
-        if (active != null && !active.isRewardClaimed()) {
-            System.out.println("Finish or claim your current League season before starting another.");
+        if (!canStartLeagueSeason()) {
+            System.out.println("Finish your current match or claim your League season before starting another.");
             return false;
         }
+        return beginLeagueSeason(division, false);
+    }
 
-        player.setActiveLeagueSeason(new CampaignLeagueSeason(division.getId(), division.getSeasonLength()));
-        autosaveCampaign();
+    private boolean beginLeagueSeason(CampaignLeagueDivision division, boolean trophyRun) {
+        CampaignLeagueSeason previous = getActiveLeagueSeason();
+        player.setActiveLeagueSeason(new CampaignLeagueSeason(division.getId(), division.getSeasonLength(), trophyRun));
+        if (!autosaveCampaign()) {
+            player.setActiveLeagueSeason(previous);
+            System.out.println("Could not save the new League season.");
+            return false;
+        }
         System.out.println("Started " + division.getDisplayName() + ".");
         return true;
     }
@@ -674,7 +952,11 @@ public class CampaignMode implements Runnable {
         if (division == null) {
             return "1.0+ full CPU card pool";
         }
-        return String.format("%.1f+ full CPU card pool", division.getCpuMinimumRating());
+        return String.format(
+                "%.1f+ full CPU card pool, CPU skill %.2f",
+                division.getCpuMinimumRating(),
+                division.getCpuAiDifficulty()
+        );
     }
 
     public boolean playLeagueGame(boolean playable) {
@@ -686,21 +968,23 @@ public class CampaignMode implements Runnable {
         return applyLeagueMatchResult(result);
     }
 
-    public boolean applyLeagueMatchResult(CampaignMatchResult result) {
+    public synchronized boolean applyLeagueMatchResult(CampaignMatchResult result) {
+        if (hasUnsettledResult() && result != unsettledResult.result) return false;
         if (result == null) {
             System.out.println("No League match result was returned.");
             return false;
         }
-        if (!result.shouldApplyCampaignResult()) {
-            System.out.println("League match did not finish: " + result.getMessage());
-            clearPendingPlayableMatchInMemory();
-            autosaveCampaign();
+        CampaignLeagueSeason season = getActiveLeagueSeason();
+        CampaignMatchConfig config = result.getConfig();
+        if (season == null || season.isCompleted() || config == null || !config.isLeagueMatch()
+                || !season.getDivisionId().equals(config.getLeagueDivisionId())
+                || season.getNextGameNumber() != config.getLeagueGameNumber()
+                || (config.isPlayableExecutionMode() ? config != pendingPlayableMatchConfig : hasPendingPlayableMatch())) {
+            System.out.println("This result does not belong to the current League game.");
             return false;
         }
-
-        CampaignLeagueSeason season = getActiveLeagueSeason();
-        if (season == null) {
-            System.out.println("No active League season was found.");
+        if (!result.shouldApplyCampaignResult()) {
+            System.out.println("League match did not finish: " + result.getMessage());
             clearPendingPlayableMatchInMemory();
             autosaveCampaign();
             return false;
@@ -714,13 +998,16 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
+        RewardCheckpoint before = new RewardCheckpoint();
         boolean forfeitLikeResult = isForfeitLikeResult(result);
         int pcReward = forfeitLikeResult
                 ? 0
                 : (result.didPlayerWin() ? division.getWinRewardPC() : division.getLossRewardPC());
 
         player.recordMatch(result.didPlayerWin());
-        season.recordGame(result.didPlayerWin(), forfeitLikeResult);
+        recordMatchProgress(result, false);
+        String historySeason = getLeagueSeasonUsageKey(result);
+        season.recordGame(result, forfeitLikeResult, pcReward);
         player.addPC(pcReward);
         finalizeLeagueSeasonHistoryIfNeeded(season);
 
@@ -749,9 +1036,9 @@ public class CampaignMode implements Runnable {
                     + getLeagueSeasonRewardText(season, division));
         }
 
+        before.archive(result, pcReward, 0, historySeason, Collections.emptyList());
         clearPendingPlayableMatchInMemory();
-        autosaveCampaign();
-        return result.didPlayerWin();
+        return saveMatchResult(before, result, null);
     }
 
     public CampaignLeagueDivision.RewardTier getLeagueSeasonRewardTier(
@@ -807,7 +1094,8 @@ public class CampaignMode implements Runnable {
         return tier.getPackName(division);
     }
 
-    public boolean claimLeagueSeasonReward() {
+    public synchronized boolean claimLeagueSeasonReward() {
+        beginPackReveal();
         CampaignLeagueSeason season = getActiveLeagueSeason();
         CampaignLeagueDivision division = getActiveLeagueSeasonDivision();
         if (season == null || division == null) {
@@ -819,25 +1107,37 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
+        RewardCheckpoint before = new RewardCheckpoint();
         finalizeLeagueSeasonHistoryIfNeeded(season);
         CampaignPack rewardPack = getLeagueSeasonRewardPack();
         if (rewardPack == null) {
             System.out.println("League season complete: " + season.getRecordText()
                     + ". No final pack earned below 3 wins.");
         } else {
-            openPackInternal(
+            boolean opened = openPackInternal(
                     getLeagueSeasonRewardPackName(),
                     rewardPack,
                     false,
                     LEAGUE_DUPLICATE_SALE_PERCENT,
                     false,
-                    false
+                    false,
+                    CampaignCardRecord.Source.LEAGUE_REWARD
             );
+            if (!opened) {
+                before.restore();
+                discardPackReveal();
+                return false;
+            }
         }
 
         season.setRewardClaimed(true);
         player.clearActiveLeagueSeason();
-        autosaveCampaign();
+        if (!autosaveCampaign()) {
+            before.restore();
+            discardPackReveal();
+            System.out.println("League reward could not be saved. Your season is available to claim again.");
+            return false;
+        }
         return true;
     }
 
@@ -898,9 +1198,8 @@ public class CampaignMode implements Runnable {
             return CampaignMatchResult.error(config, validationError);
         }
 
-        CampaignMatchConfig simulatedConfig = config.withExecutionMode(
-                CampaignMatchConfig.EXECUTION_MODE_SIMULATED
-        );
+        CampaignMatchConfig simulatedConfig = config.isPlayableExecutionMode()
+                ? config.withExecutionMode(CampaignMatchConfig.EXECUTION_MODE_SIMULATED) : config;
 
         MatchResult result = simulateAIMatch(
                 simulatedConfig,
@@ -915,6 +1214,7 @@ public class CampaignMode implements Runnable {
 
         return CampaignMatchResult.builder(simulatedConfig)
                 .resultType(CampaignMatchResult.RESULT_COMPLETED)
+                .objectiveMatch(result.objectives)
                 .playerWon(result.playerWon)
                 .playerRoundsWon(result.playerRoundsWon)
                 .cpuRoundsWon(result.cpuRoundsWon)
@@ -927,7 +1227,8 @@ public class CampaignMode implements Runnable {
      * Applies quick-play rewards from either a simulated result or a future
      * playable result returned by RunElectionGameCombined.
      */
-    public boolean applyQuickMatchResult(String matchDifficulty, CampaignMatchResult result) {
+    public synchronized boolean applyQuickMatchResult(String matchDifficulty, CampaignMatchResult result) {
+        if (hasUnsettledResult() && result != unsettledResult.result) return false;
         if (result == null) {
             System.out.println("No campaign match result was returned.");
             return false;
@@ -939,11 +1240,16 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
+        if (result.getConfig() != null && result.getConfig().isPlayableExecutionMode()) {
+            if (result == settledMatch) return result.didPlayerWin();
+            if (result.getConfig() != pendingPlayableMatchConfig) return false;
+        }
         String difficulty = normalizeMatchDifficulty(matchDifficulty);
         if (result.getConfig() != null) {
             difficulty = normalizeMatchDifficulty(result.getConfig().getDifficulty());
         }
 
+        RewardCheckpoint before = new RewardCheckpoint();
         boolean forfeitLikeResult = isForfeitLikeResult(result);
 
         int reward;
@@ -959,6 +1265,10 @@ public class CampaignMode implements Runnable {
         }
 
         player.recordMatch(result.didPlayerWin());
+        recordMatchProgress(result, false);
+        if (wonWithBudgetDeck(result)) {
+            player.getObjectiveProgress().advance(CampaignObjective.NO_BIG_DONORS);
+        }
         player.addPC(reward);
 
         System.out.println();
@@ -987,8 +1297,61 @@ public class CampaignMode implements Runnable {
         }
         System.out.println("Campaign record: " + player.getRecordSummary());
         printStatus();
+        before.archive(result, reward, 0, null, Collections.emptyList());
         clearPendingPlayableMatchInMemory();
-        autosaveCampaign();
+        return saveMatchResult(before, result, difficulty);
+    }
+
+    private static boolean wonWithBudgetDeck(CampaignMatchResult result) {
+        CampaignMatchConfig config = result.getConfig();
+        if (config == null || !config.isQuickPlayMatch() || !config.usedCustomPlayerDeck()
+                || !"Hard".equals(config.getDifficulty()) || !result.didPlayerWin()
+                || !CampaignMatchResult.RESULT_COMPLETED.equals(result.getResultType())
+                || result.wasCancelled() || result.wasResigned() || result.getPlayerRoundsWon() != 3 || result.getCpuRoundsWon() >= 3) {
+            return false;
+        }
+        List<President> lineup = config.getPlayerPresidentDeck();
+        return lineup.size() == 10 && lineup.stream().allMatch(card -> Math.round(100 * card.getAv()) < 400);
+    }
+
+    /** Both execution modes advance objectives. Personal card history uses the playable-mode guard. */
+    private void recordMatchProgress(
+            CampaignMatchResult result, boolean tournamentTitleWon
+    ) {
+        if (player == null || result == null) {
+            return;
+        }
+        CampaignObjectiveSession.apply(player.getObjectiveProgress(), result.getObjectiveMatch());
+        player.applyPlayableCardUsage(
+                result,
+                getTotalPlayTimeMillis(),
+                result.getCompletedAtMillis(),
+                tournamentTitleWon,
+                getLeagueSeasonUsageKey(result)
+        );
+    }
+
+    private String getLeagueSeasonUsageKey(CampaignMatchResult result) {
+        if (result == null || result.getConfig() == null
+                || !result.getConfig().isLeagueMatch() || player == null) {
+            return "";
+        }
+
+        String divisionId = result.getConfig().getLeagueDivisionId();
+        CampaignLeagueRecord record = player.getLeagueRecord(divisionId);
+        int seasonNumber = record == null ? 1 : record.getSeasonsPlayed() + 1;
+        return CampaignLeagueDivision.cleanId(divisionId) + "#" + seasonNumber;
+    }
+
+    private boolean saveMatchResult(RewardCheckpoint before, CampaignMatchResult result, String quickDifficulty) {
+        if (!autosaveCampaign()) {
+            before.restore();
+            unsettledResult = new MatchSettlement(result, quickDifficulty);
+            return false;
+        }
+        settledMatch = result;
+        settledEdition = before.edition;
+        unsettledResult = null;
         return result.didPlayerWin();
     }
 
@@ -1000,12 +1363,136 @@ public class CampaignMode implements Runnable {
                 || CampaignMatchResult.RESULT_RESIGNED.equals(result.getResultType());
     }
 
-    /**
-     * Applies one tournament-round result from either sim mode or playable mode.
-     */
-    public boolean applyTournamentRoundResult(
+    /** Rewards can alter card history, records, and a pending match before the slot write. */
+    private final class RewardCheckpoint {
+        private final int historySize = player.matchHistory.size();
+        private final int leagueWins = getActiveLeagueSeason() == null ? 0 : getActiveLeagueSeason().getWins();
+        private MatchEdition edition;
+
+        private void archive(CampaignMatchResult result, int pc, int bonus, String season, List<OpenedPack> packs) {
+            CampaignMatchConfig config = result.getConfig();
+            if (config == null || !config.isPlayableExecutionMode()) return;
+            java.util.Set<CampaignObjective> earned = new CampaignMilestones(player, sets).forSave().completed();
+            java.util.Set<CampaignObjective> prior = config == pendingMatch ? objectivesAtKickoff : objectives.completed();
+            earned.removeAll(prior);
+            // Publish once inside the same save transaction as the result and its payout.
+            edition = new MatchEdition(CampaignMode.this,
+                    new MatchEdition.Before(player.getPC() - pc, leagueWins, prior), result);
+            player.matchHistory.record(result, config == pendingMatch ? pendingStarted : 0, season,
+                    getCpuAIDifficulty(config, config.getDifficulty()), pc, bonus, packs, earned, edition);
+        }
+
+        private final CampaignPlayer.InventorySnapshot inventory = player.snapshotInventory();
+        private final CampaignObjectiveProgress objectives = player.getObjectiveProgress().copy();
+        private final int wins = player.getWins();
+        private final int losses = player.getLosses();
+        private final long playTime = player.getTotalPlayTimeMillis();
+        private final long timeAnchor = playTimeSessionAnchorMillis;
+        private final String tournaments = player.getTournamentRecordsSaveString();
+        private final String leagues = player.getLeagueRecordsSaveString();
+        private final String leagueSeason = player.getActiveLeagueSeasonSaveString();
+        private final CampaignMatchConfig pendingMatch = pendingPlayableMatchConfig;
+        private final long pendingStarted = pendingPlayableMatchStartedAtMillis;
+        private final TournamentRun previousRun = tournamentRun;
+        private final CampaignTournamentFinish previousReview = tournamentReview;
+
+        private void restore() {
+            player.matchHistory.restoreSize(historySize);
+            player.restoreInventory(inventory);
+            player.getObjectiveProgress().restore(objectives);
+            player.setRecord(wins, losses);
+            player.setTotalPlayTimeMillis(playTime);
+            playTimeSessionAnchorMillis = timeAnchor;
+            player.loadTournamentRecordsFromSaveString(tournaments);
+            player.loadLeagueRecordsFromSaveString(leagues);
+            player.loadActiveLeagueSeasonFromSaveString(leagueSeason);
+            pendingPlayableMatchConfig = pendingMatch;
+            pendingPlayableMatchStartedAtMillis = pendingStarted;
+            tournamentRun = previousRun;
+            tournamentReview = previousReview;
+        }
+    }
+
+    /** Retains the actual played result for a retry after a failed save, including simulated games. */
+    private final class MatchSettlement {
+        private final CampaignPlayer owner = player;
+        private final int slot = activeSaveSlot;
+        private final CampaignTournament tournament;
+        private final int round;
+        private final CampaignMatchResult result;
+
+        private final String quickDifficulty;
+
+        private MatchSettlement(CampaignMatchResult result, String quickDifficulty) {
+            this(null, 0, result, quickDifficulty);
+        }
+
+        private MatchSettlement(CampaignTournament tournament, int round, CampaignMatchResult result) {
+            this(tournament, round, result, null);
+        }
+
+        private MatchSettlement(CampaignTournament tournament, int round, CampaignMatchResult result, String quickDifficulty) {
+            this.quickDifficulty = quickDifficulty;
+            this.tournament = tournament;
+            this.round = round;
+            this.result = result;
+        }
+    }
+
+    private MatchSettlement unsettledResult;
+
+    public boolean hasUnsettledTournamentRound() {
+        return hasUnsettledResult() && unsettledResult.tournament != null;
+    }
+
+    public boolean hasUnsettledResult() {
+        if (unsettledResult != null && (unsettledResult.owner != player || unsettledResult.slot != activeSaveSlot)) {
+            unsettledResult = null;
+        }
+        return unsettledResult != null;
+    }
+
+    public CampaignTournament getUnsettledTournament() {
+        return hasUnsettledTournamentRound() ? unsettledResult.tournament : null;
+    }
+
+    public int getUnsettledTournamentRoundNumber() {
+        return hasUnsettledTournamentRound() ? unsettledResult.round : 0;
+    }
+
+    public boolean retryUnsettledResult() {
+        if (!hasUnsettledResult()) return false;
+        if (hasUnsettledTournamentRound()) return retryUnsettledTournamentRound();
+        CampaignMatchResult result = unsettledResult.result;
+        return unsettledResult.quickDifficulty == null ? applyLeagueMatchResult(result)
+                : applyQuickMatchResult(unsettledResult.quickDifficulty, result);
+    }
+
+    public boolean retryUnsettledTournamentRound() {
+        if (!hasUnsettledTournamentRound()) {
+            return false;
+        }
+        return applyTournamentRoundResult(unsettledResult.tournament, unsettledResult.round, unsettledResult.result);
+    }
+
+    private boolean deferMatchSettlement(RewardCheckpoint before, CampaignTournament tournament,
+            int round, CampaignMatchResult result) {
+        before.restore();
+        discardPackReveal();
+        unsettledResult = new MatchSettlement(tournament, round, result);
+        System.out.println("Tournament result could not be saved. Retry this completed round to record its result and rewards.");
+        return false;
+    }
+
+    /** Applies one tournament-round result from either sim mode or playable mode. */
+    public synchronized boolean applyTournamentRoundResult(
             CampaignTournament tournament, int roundNumber, CampaignMatchResult result
     ) {
+        if (hasUnsettledResult() && (result != unsettledResult.result
+                || tournament != unsettledResult.tournament || roundNumber != unsettledResult.round)) {
+            System.out.println("Retry the previous tournament result first.");
+            return false;
+        }
         if (tournament == null) {
             System.out.println("That tournament does not exist.");
             return false;
@@ -1018,49 +1505,72 @@ public class CampaignMode implements Runnable {
             System.out.println("No tournament match result was returned.");
             return false;
         }
+        CampaignMatchConfig config = result.getConfig();
+        if (tournamentRun == null || !tournamentRun.tournament.equals(tournament) || tournamentRun.round != roundNumber
+                || config == null || !config.isTournamentMatch() || !tournament.getId().equals(config.getTournamentId())
+                || roundNumber != config.getTournamentRound() || !sameTournamentDeck(tournamentRun.deck, config.getPlayerPresidentDeck())
+                || (config.isPlayableExecutionMode() ? pendingPlayableMatchConfig != config
+                        : hasPendingPlayableMatch() || tournamentMatchRounds.get(config) != tournamentRun)) {
+            System.out.println("This result does not belong to the current tournament round.");
+            return false;
+        }
         if (!result.shouldApplyCampaignResult()) {
             System.out.println("Tournament match did not finish: " + result.getMessage());
-            clearPendingPlayableMatchInMemory();
-            autosaveCampaign();
+            if (!clearPendingPlayableMatch()) {
+                unsettledResult = new MatchSettlement(tournament, roundNumber, result);
+            } else {
+                unsettledResult = null;
+            }
             return false;
         }
 
+        beginPackReveal();
+        RewardCheckpoint before = new RewardCheckpoint();
+        int previousPC = player.getPC();
         String difficulty = tournament.getRoundDifficulty(roundNumber);
         boolean firstTournamentTitle = roundNumber == 3
                 && result.didPlayerWin()
                 && !player.hasTournamentTitle(tournament.getId());
 
+        int championCards = firstTournamentTitle ? getAvailableChampionCardCount(tournament) : 0;
+        int bonusPC = firstTournamentTitle ? CampaignEconomy.getFirstTournamentTitleBonusPC(championCards) : 0;
+
         player.recordMatch(result.didPlayerWin());
+        recordMatchProgress(
+                result, roundNumber == 3 && result.didPlayerWin()
+        );
 
         System.out.println();
         if (result.didPlayerWin()) {
             player.recordTournamentRoundWin(tournament.getId(), roundNumber);
             int pcReward = tournament.getRoundWinPC(roundNumber);
-            player.addPC(pcReward);
+            int souvenirCards = CampaignEconomy.getTournamentRoundSouvenirCardCount(roundNumber);
+            if (pcReward > 0) {
+                player.addPC(pcReward);
+            }
             System.out.println("You won Round " + roundNumber + " of "
                     + tournament.getTournamentName() + "!");
             printResultFinalScore(result, difficulty);
-            System.out.println("Round " + roundNumber + " reward: " + formatPC(pcReward)
-                    + " + " + tournament.getSouvenirPackName() + ".");
+            System.out.println("Round " + roundNumber + " reward: "
+                    + formatTournamentReward(pcReward, souvenirCards, tournament.getSouvenirPackName())
+                    + ".");
 
-            awardTournamentSouvenirPack(tournament);
+            if (!awardTournamentSouvenirPack(tournament, souvenirCards)) {
+                return deferMatchSettlement(before, tournament, roundNumber, result);
+            }
 
             if (roundNumber == 3) {
-                System.out.println("Tournament clear bonus: "
-                        + tournament.getChampionPackName() + ".");
-                awardTournamentChampionPack(tournament);
-
                 if (firstTournamentTitle) {
-                    player.addPC(FIRST_TOURNAMENT_TITLE_BONUS_PC);
-                    System.out.println("First championship bonus: "
-                            + formatPC(FIRST_TOURNAMENT_TITLE_BONUS_PC)
-                            + " + extra " + tournament.getChampionPackName() + ".");
-                    awardTournamentChampionPack(tournament);
+                    player.addPC(bonusPC);
+                    System.out.println("First championship bonus: " + formatPC(bonusPC)
+                            + (championCards > 0 ? " + " + formatCardRewardCount(championCards, tournament.getChampionPackName()) : "")
+                            + ".");
+                    if (!awardTournamentChampionPack(tournament, championCards)) {
+                        return deferMatchSettlement(before, tournament, roundNumber, result);
+                    }
                 }
 
                 System.out.println("You cleared " + tournament.getTournamentName() + "!");
-            } else {
-                System.out.println("You advance to Round " + (roundNumber + 1) + ".");
             }
         } else {
             player.recordTournamentRoundLoss(tournament.getId(), roundNumber, result.wasResigned());
@@ -1078,7 +1588,27 @@ public class CampaignMode implements Runnable {
         System.out.println("Campaign record: " + player.getRecordSummary());
         printStatus();
         clearPendingPlayableMatchInMemory();
-        autosaveCampaign();
+        boolean sweep = tournamentRun.sweepStillPossible && result.didPlayerWin()
+                && CampaignMatchResult.RESULT_COMPLETED.equals(result.getResultType())
+                && result.getPlayerRoundsWon() == 3 && result.getCpuRoundsWon() == 0;
+        if (roundNumber == 3 && sweep) {
+            player.getObjectiveProgress().advance(CampaignObjective.UNOPPOSED_APPARENTLY);
+        }
+        before.archive(result, player.getPC() - previousPC, bonusPC, null, openedPacks);
+        String roundScore = result.getPlayerRoundsWon() + "–" + result.getCpuRoundsWon();
+        tournamentReview = tournamentReview.record(roundScore, result.didPlayerWin(), isForfeitLikeResult(result),
+                player.getPC() - previousPC - bonusPC, firstTournamentTitle, bonusPC, openedPacks);
+        tournamentRun = result.didPlayerWin() && roundNumber < 3
+                ? new TournamentRun(tournament, tournamentRun.deck, roundNumber + 1, sweep) : null;
+        if (!autosaveCampaign()) {
+            return deferMatchSettlement(before, tournament, roundNumber, result);
+        }
+        settledMatch = result;
+        settledEdition = before.edition;
+        unsettledResult = null;
+        if (tournamentRun != null) {
+            System.out.println("Round " + tournamentRun.round + " is ready. Your progress and tournament deck are saved.");
+        }
         return result.didPlayerWin();
     }
 
@@ -1155,6 +1685,9 @@ public class CampaignMode implements Runnable {
         if (!isValidSaveSlot(slot)) {
             return false;
         }
+        if (slot != activeSaveSlot) {
+            discardPackReveal();
+        }
         activeSaveSlot = slot;
         writeActiveSaveSlot(slot);
         return true;
@@ -1162,6 +1695,81 @@ public class CampaignMode implements Runnable {
 
     public String getActiveSaveFilePath() {
         return getSaveSlotPath(activeSaveSlot);
+    }
+
+    public static String getSaveBackupDirectoryPath() {
+        return SAVE_BACKUP_DIRECTORY_PATH;
+    }
+
+    public static String getAutomaticBackupPath(int slot) {
+        return getAutomaticBackupFile(slot).getPath();
+    }
+
+    public boolean hasAutomaticBackup(int slot) {
+        return isValidSaveSlot(slot) && getAutomaticBackupFile(slot).exists();
+    }
+
+    public boolean hasActiveAutomaticBackup() {
+        return hasAutomaticBackup(activeSaveSlot);
+    }
+
+    /**
+     * Exports the current primary save as a timestamped backup that is never
+     * overwritten by later autosaves.
+     */
+    public boolean exportActiveSaveBackup() {
+        return exportSaveSlotBackup(activeSaveSlot);
+    }
+
+    public boolean exportSaveSlotBackup(int slot) {
+        if (!isValidSaveSlot(slot)) {
+            System.out.println("Invalid save slot: " + slot + ".");
+            return false;
+        }
+
+        File saveFile = getSaveSlotFile(slot);
+        if (!saveFile.exists()) {
+            System.out.println("No campaign save found in Save Slot " + slot + ".");
+            return false;
+        }
+
+        CampaignSaveManager.Result result = CampaignSaveManager.exportTimestampedBackup(
+                saveFile,
+                getSaveBackupDirectory(),
+                SAVE_FILE_PREFIX + slot + "_manual_backup"
+        );
+        System.out.println(result.getMessage());
+        return result.isSuccess();
+    }
+
+    /**
+     * Restores the rolling automatic backup for a slot. The current primary is
+     * archived first as a timestamped failed-primary file.
+     */
+    public boolean restoreAutomaticBackup(int slot) {
+        if (!isValidSaveSlot(slot)) {
+            System.out.println("Invalid save slot: " + slot + ".");
+            return false;
+        }
+
+        File backupFile = getAutomaticBackupFile(slot);
+        if (!backupFile.exists()) {
+            System.out.println("No automatic backup found for Save Slot " + slot + ".");
+            return false;
+        }
+
+        CampaignSaveManager.Result result = CampaignSaveManager.restoreBackup(
+                backupFile,
+                getSaveSlotFile(slot),
+                getSaveBackupDirectory(),
+                SAVE_FILE_PREFIX + slot + "_failed_primary"
+        );
+        System.out.println(result.getMessage());
+        return result.isSuccess();
+    }
+
+    public boolean restoreActiveAutomaticBackup() {
+        return restoreAutomaticBackup(activeSaveSlot);
     }
 
     public boolean hasAnySaveSlot() {
@@ -1176,6 +1784,10 @@ public class CampaignMode implements Runnable {
 
     public int getDefaultContinueSlot() {
         migrateLegacySingleSaveIfNeeded();
+        return preferredExistingSlot();
+    }
+
+    private int preferredExistingSlot() {
         int rememberedSlot = readActiveSaveSlot();
         if (saveSlotExists(rememberedSlot)) {
             return rememberedSlot;
@@ -1195,29 +1807,26 @@ public class CampaignMode implements Runnable {
         return getSaveSlotFile(slot).exists();
     }
 
-    public boolean deleteSaveSlot(int slot) {
-        if (!isValidSaveSlot(slot)) {
+    public synchronized boolean deleteSaveSlot(int slot) {
+        if (!isValidSaveSlot(slot)) return false;
+        // Existing installations may have imported the single save before we recorded migrations.
+        if (slot == 1 && new File(LEGACY_SAVE_FILE_PATH).isFile() && !markLegacyImportComplete()) {
             return false;
         }
-
-        File saveFile = getSaveSlotFile(slot);
-        if (!saveFile.exists()) {
-            return true;
+        if (!CampaignSaveManager.deleteIfExists(getAutomaticBackupFile(slot))
+                || !CampaignSaveManager.deleteIfExists(getSaveSlotFile(slot))) {
+            System.out.println("Could not fully delete Save Slot " + slot + ".");
+            return false;
         }
-
-        boolean deleted = saveFile.delete();
-        if (deleted && activeSaveSlot == slot) {
-            int replacementSlot = 1;
-            for (int candidate = 1; candidate <= MAX_SAVE_SLOTS; candidate++) {
-                if (candidate != slot && saveSlotExists(candidate)) {
-                    replacementSlot = candidate;
-                    break;
-                }
-            }
-            activeSaveSlot = replacementSlot;
-            writeActiveSaveSlot(replacementSlot);
+        if (activeSaveSlot == slot) {
+            // A late save from the closing dashboard must never write the deleted campaign.
+            player = null;
+            discardPackReveal();
         }
-        return deleted;
+        if (readActiveSaveSlot() == slot) {
+            writeActiveSaveSlot(preferredExistingSlot());
+        }
+        return true;
     }
 
 
@@ -1234,7 +1843,7 @@ public class CampaignMode implements Runnable {
 
         String cleanName = sanitizeSaveSlotName(newPlayerName);
         if (cleanName.length() == 0) {
-            System.out.println("Save slot name cannot be blank.");
+            System.out.println("Campaign manager cannot be blank.");
             return false;
         }
 
@@ -1296,30 +1905,28 @@ public class CampaignMode implements Runnable {
             }
         }
 
-        BufferedWriter writer = null;
-        try {
-            writer = new BufferedWriter(new FileWriter(saveFile));
-            for (String line : lines) {
-                writer.write(line == null ? "" : line);
-                writer.newLine();
-            }
-            if (slot == activeSaveSlot && player != null) {
-                player.setName(cleanName);
-            }
-            System.out.println("Renamed Save Slot " + slot + " to " + cleanName + ".");
-            return true;
-        } catch (IOException e) {
-            System.out.println("Could not rename Save Slot " + slot + ".");
-            return false;
-        } finally {
-            try {
-                if (writer != null) {
-                    writer.close();
+        CampaignSaveManager.Result result = CampaignSaveManager.writeAtomically(
+                saveFile,
+                getAutomaticBackupFile(slot),
+                writer -> {
+                    for (String saveLine : lines) {
+                        writer.write(saveLine == null ? "" : saveLine);
+                        writer.newLine();
+                    }
                 }
-            } catch (IOException e) {
-                System.out.println("Could not close save file cleanly.");
-            }
+        );
+
+        if (!result.isSuccess()) {
+            System.out.println("Could not rename Save Slot " + slot + ": "
+                    + result.getMessage());
+            return false;
         }
+
+        if (slot == activeSaveSlot && player != null) {
+            player.setName(cleanName);
+        }
+        System.out.println("Renamed Save Slot " + slot + " to " + cleanName + ".");
+        return true;
     }
 
     /**
@@ -1343,37 +1950,20 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
-        ensureSaveDirectoryExists();
-        BufferedReader reader = null;
-        BufferedWriter writer = null;
-        try {
-            reader = new BufferedReader(new FileReader(sourceFile));
-            writer = new BufferedWriter(new FileWriter(destinationFile));
-            String line = reader.readLine();
-            while (line != null) {
-                writer.write(line);
-                writer.newLine();
-                line = reader.readLine();
-            }
-            System.out.println("Duplicated Save Slot " + sourceSlot + " into Save Slot "
-                    + destinationSlot + ".");
-            return true;
-        } catch (IOException e) {
+        CampaignSaveManager.Result result = CampaignSaveManager.copyAtomically(
+                sourceFile,
+                destinationFile,
+                getAutomaticBackupFile(destinationSlot)
+        );
+        if (!result.isSuccess()) {
             System.out.println("Could not duplicate Save Slot " + sourceSlot
-                    + " into Save Slot " + destinationSlot + ".");
+                    + " into Save Slot " + destinationSlot + ": " + result.getMessage());
             return false;
-        } finally {
-            try {
-                if (reader != null) {
-                    reader.close();
-                }
-                if (writer != null) {
-                    writer.close();
-                }
-            } catch (IOException e) {
-                System.out.println("Could not close save files cleanly.");
-            }
         }
+
+        System.out.println("Duplicated Save Slot " + sourceSlot + " into Save Slot "
+                + destinationSlot + ".");
+        return true;
     }
 
     private String sanitizeSaveSlotName(String name) {
@@ -1416,15 +2006,24 @@ public class CampaignMode implements Runnable {
                 String savedName = reader.readLine();
                 String savedPCText = reader.readLine();
                 String cardCsvRow = reader.readLine();
+                readLegacyObjectives(reader);
                 int savedPC = safeParseNonNegativeInt(savedPCText, 0);
                 int cardsOwned = countCardsInCsvRow(cardCsvRow);
                 return new SaveSlotSummary(slot, true, cleanSaveField(savedName, "Player"),
                         savedPC, 0, 0, cardsOwned, getTotalPresidentCount(), false, "");
             }
 
+            if (!isKeyValueSaveVersion(version)) {
+                return SaveSlotSummary.corrupt(slot, getTotalPresidentCount());
+            }
+
             Map<String, String> fields = new HashMap<String, String>();
             String line = reader.readLine();
             while (line != null) {
+                if (line.startsWith(CampaignMatchHistory.PREFIX)) {
+                    line = reader.readLine();
+                    continue;
+                }
                 int equalsIndex = line.indexOf('=');
                 if (equalsIndex > 0) {
                     String key = line.substring(0, equalsIndex).trim().toUpperCase();
@@ -1434,6 +2033,11 @@ public class CampaignMode implements Runnable {
                 line = reader.readLine();
             }
 
+            if (SAVE_VERSION.equals(version)) {
+                CampaignPlayer.decodeCounts(getRequiredSaveField(fields, "DUPLICATE_COUNTS"));
+                CampaignPlayer.decodeCounts(getRequiredSaveField(fields, "SET_COMPLETIONS"));
+            }
+            CampaignObjectiveProgress.fromSaveString(fields.get(CampaignObjectiveProgress.SAVE_FIELD));
             String name = cleanSaveField(fields.get("NAME"), "Player");
             int pc = safeParseNonNegativeInt(fields.get("PC"), 0);
             int wins = safeParseNonNegativeInt(fields.get("WINS"), 0);
@@ -1473,6 +2077,31 @@ public class CampaignMode implements Runnable {
         return count;
     }
 
+    private static boolean isKeyValueSaveVersion(String version) {
+        return SAVE_VERSION.equals(version) || SAVE_VERSION_V6.equals(version)
+                || SAVE_VERSION_V5.equals(version) || SAVE_VERSION_V4.equals(version)
+                || SAVE_VERSION_V3.equals(version) || SAVE_VERSION_V2.equals(version);
+    }
+
+    static boolean acceptsObjectiveSaveVersion(String version) {
+        return SAVE_VERSION_V1.equals(version) || isKeyValueSaveVersion(version);
+    }
+
+    static CampaignObjectiveSession openClassicObjectives() {
+        int preferred = readActiveSaveSlot(1);
+        if (getSaveSlotFile(preferred).isFile()) {
+            return new CampaignObjectiveSession(getSaveSlotFile(preferred), getAutomaticBackupFile(preferred));
+        }
+        for (int slot = 1; slot <= MAX_SAVE_SLOTS; slot++) {
+            if (getSaveSlotFile(slot).isFile()) {
+                return new CampaignObjectiveSession(getSaveSlotFile(slot), getAutomaticBackupFile(slot));
+            }
+        }
+        File legacy = new File(LEGACY_SAVE_FILE_PATH);
+        if (!LEGACY_IMPORT_MARKER.exists() && legacy.isFile()) return new CampaignObjectiveSession(legacy, getAutomaticBackupFile(1));
+        return new CampaignObjectiveSession(null, null);
+    }
+
     private int safeParseNonNegativeInt(String text, int defaultValue) {
         if (text == null) {
             return defaultValue;
@@ -1499,6 +2128,18 @@ public class CampaignMode implements Runnable {
         return new File(SAVE_DIRECTORY_PATH);
     }
 
+    private static File getSaveBackupDirectory() {
+        return new File(SAVE_BACKUP_DIRECTORY_PATH);
+    }
+
+    private static File getAutomaticBackupFile(int slot) {
+        int cleanSlot = isValidSaveSlot(slot) ? slot : 1;
+        return new File(
+                getSaveBackupDirectory(),
+                SAVE_FILE_PREFIX + cleanSlot + AUTO_BACKUP_FILE_SUFFIX
+        );
+    }
+
     private void ensureSaveDirectoryExists() {
         File saveDirectory = getSaveDirectory();
         if (!saveDirectory.exists()) {
@@ -1507,9 +2148,13 @@ public class CampaignMode implements Runnable {
     }
 
     private int readActiveSaveSlot() {
+        return readActiveSaveSlot(activeSaveSlot);
+    }
+
+    private static int readActiveSaveSlot(int fallback) {
         File activeSlotFile = new File(ACTIVE_SLOT_FILE_PATH);
         if (!activeSlotFile.exists()) {
-            return activeSaveSlot;
+            return fallback;
         }
 
         BufferedReader reader = null;
@@ -1517,9 +2162,9 @@ public class CampaignMode implements Runnable {
             reader = new BufferedReader(new FileReader(activeSlotFile));
             String line = reader.readLine();
             int slot = Integer.parseInt(line == null ? "1" : line.trim());
-            return isValidSaveSlot(slot) ? slot : activeSaveSlot;
+            return isValidSaveSlot(slot) ? slot : fallback;
         } catch (Exception e) {
-            return activeSaveSlot;
+            return fallback;
         } finally {
             try {
                 if (reader != null) {
@@ -1537,21 +2182,27 @@ public class CampaignMode implements Runnable {
         }
 
         ensureSaveDirectoryExists();
-        BufferedWriter writer = null;
-        try {
-            writer = new BufferedWriter(new FileWriter(ACTIVE_SLOT_FILE_PATH));
-            writer.write(String.valueOf(slot));
-            writer.newLine();
-        } catch (IOException e) {
-            System.out.println("Could not remember active save slot.");
-        } finally {
-            try {
-                if (writer != null) {
-                    writer.close();
+        CampaignSaveManager.Result result = CampaignSaveManager.writeAtomically(
+                new File(ACTIVE_SLOT_FILE_PATH),
+                null,
+                writer -> {
+                    writer.write(String.valueOf(slot));
+                    writer.newLine();
                 }
-            } catch (IOException e) {
-                System.out.println("Could not close active slot file cleanly.");
-            }
+        );
+        if (!result.isSuccess()) {
+            System.out.println("Could not remember active save slot: " + result.getMessage());
+        }
+    }
+
+    private boolean markLegacyImportComplete() {
+        if (LEGACY_IMPORT_MARKER.isFile()) return true;
+        ensureSaveDirectoryExists();
+        try {
+            return LEGACY_IMPORT_MARKER.createNewFile() || LEGACY_IMPORT_MARKER.isFile();
+        } catch (IOException e) {
+            System.out.println("Could not record the legacy campaign migration: " + e.getMessage());
+            return false;
         }
     }
 
@@ -1563,41 +2214,27 @@ public class CampaignMode implements Runnable {
     public boolean migrateLegacySingleSaveIfNeeded() {
         File legacySave = new File(LEGACY_SAVE_FILE_PATH);
         File slotOne = getSaveSlotFile(1);
-        if (!legacySave.exists() || slotOne.exists()) {
+        if (!legacySave.isFile() || slotOne.exists() || LEGACY_IMPORT_MARKER.exists()) {
             return false;
         }
 
         ensureSaveDirectoryExists();
-        BufferedReader reader = null;
-        BufferedWriter writer = null;
-        try {
-            reader = new BufferedReader(new FileReader(legacySave));
-            writer = new BufferedWriter(new FileWriter(slotOne));
-            String line = reader.readLine();
-            while (line != null) {
-                writer.write(line);
-                writer.newLine();
-                line = reader.readLine();
-            }
-            activeSaveSlot = 1;
-            writeActiveSaveSlot(1);
-            System.out.println("Migrated legacy campaign save into Save Slot 1.");
-            return true;
-        } catch (IOException e) {
-            System.out.println("Could not migrate legacy campaign save into Save Slot 1.");
+        CampaignSaveManager.Result result = CampaignSaveManager.copyAtomically(
+                legacySave,
+                slotOne,
+                null
+        );
+        if (!result.isSuccess()) {
+            System.out.println("Could not migrate legacy campaign save into Save Slot 1: "
+                    + result.getMessage());
             return false;
-        } finally {
-            try {
-                if (reader != null) {
-                    reader.close();
-                }
-                if (writer != null) {
-                    writer.close();
-                }
-            } catch (IOException e) {
-                System.out.println("Could not close save migration files cleanly.");
-            }
         }
+
+        markLegacyImportComplete();
+        activeSaveSlot = 1;
+        writeActiveSaveSlot(1);
+        System.out.println("Migrated legacy campaign save into Save Slot 1.");
+        return true;
     }
 
     public static class SaveSlotSummary {
@@ -1706,25 +2343,33 @@ public class CampaignMode implements Runnable {
         }
 
         public String getOneLineSummary() {
+            return getOneLineSummary(playerName, pendingMatchTitle, CampaignMode.formatPC(pc));
+        }
+
+        String getOneLineSummary(String manager, String pendingTitle, String balance) {
             if (!exists) {
                 return "Slot " + slotNumber + ": Empty";
             }
             if (corrupt) {
                 return "Slot " + slotNumber + ": Corrupt save";
             }
-            String summary = "Slot " + slotNumber + ": " + playerName
+            String summary = "Slot " + slotNumber + ": " + manager
                     + " | " + getRecordSummary()
                     + " | " + getCollectionSummary()
-                    + " | " + CampaignMode.formatPC(pc);
+                    + " | " + balance;
             if (pendingPlayableMatch) {
-                summary += " | Pending: " + (pendingMatchTitle.isEmpty()
+                summary += " | Pending: " + (pendingTitle.isEmpty()
                         ? "Playable Match"
-                        : pendingMatchTitle);
+                        : pendingTitle);
             }
             return summary;
         }
 
         public String getDetailedSummary() {
+            return getDetailedSummary(playerName, pendingMatchTitle, CampaignMode.formatPC(pc));
+        }
+
+        String getDetailedSummary(String manager, String pendingTitle, String balance) {
             if (!exists) {
                 return "Slot " + slotNumber + "\nEmpty Save Slot";
             }
@@ -1732,14 +2377,14 @@ public class CampaignMode implements Runnable {
                 return "Slot " + slotNumber + "\nCorrupt save file";
             }
             return "Slot " + slotNumber
-                    + "\nName: " + playerName
+                    + "\nCampaign Manager: " + manager
                     + "\nRecord: " + getRecordSummary()
                     + "\nCollection: " + getCollectionSummary()
-                    + "\nPolitical Capital: " + CampaignMode.formatPC(pc)
+                    + "\nPolitical Capital: " + balance
                     + (pendingPlayableMatch
-                            ? "\nPending match: " + (pendingMatchTitle.isEmpty()
+                            ? "\nPending match: " + (pendingTitle.isEmpty()
                                     ? "Playable Match"
-                                    : pendingMatchTitle)
+                                    : pendingTitle)
                             : "");
         }
     }
@@ -1747,11 +2392,64 @@ public class CampaignMode implements Runnable {
     /**
      * Starts a brand-new campaign with the original starter-pack flow.
      */
-    public void startNewCampaign() {
+    public boolean startNewCampaign() {
+        return startNewCampaign(activeSaveSlot);
+    }
+
+    public boolean startNewCampaign(int targetSlot) {
+        return startNewCampaign(targetSlot, false);
+    }
+
+    synchronized boolean startNewCampaign(int targetSlot, boolean guided) {
+        if (!isValidSaveSlot(targetSlot)) {
+            return false;
+        }
+        boolean firstCampaign = !hasAnySaveSlot();
+        CampaignObjectiveProgress earlyProgress = null;
+        if (firstCampaign) {
+            try {
+                earlyProgress = CampaignObjectiveSession.readFirstCampaignProgress();
+            } catch (IOException | IllegalArgumentException e) {
+                System.out.println("Could not read objectives earned before this campaign: " + e.getMessage());
+                return false;
+            }
+        }
+        beginPackReveal();
+        CampaignPlayer originalPlayer = player;
+        long originalAnchor = playTimeSessionAnchorMillis;
+        CampaignMatchConfig originalPending = pendingPlayableMatchConfig;
+        long originalPendingStarted = pendingPlayableMatchStartedAtMillis;
+        TournamentRun originalRun = tournamentRun;
+        CampaignTournamentFinish originalReview = tournamentReview;
         String playerName = player == null ? "Player" : player.getName();
         player = new CampaignPlayer(playerName, 0);
+        if (earlyProgress != null) player.getObjectiveProgress().restore(earlyProgress);
+        tournamentRun = null;
+        tournamentReview = null;
+        clearPendingPlayableMatchInMemory();
         restartPlayTimeSessionClock();
+        StarterIntroduction previousIntro = starterIntroduction;
+        boolean opened = openStarterPacks();
+        starterIntroduction = opened && guided ? new StarterIntroduction(openedPacks, 0) : null;
+        if (opened && earlyProgress != null) creditPlaceholderRewards();
+        if (opened && saveCampaignToSlot(targetSlot, false)) {
+            if (firstCampaign) CampaignObjectiveSession.finishFirstCampaignTransfer();
+            unsettledResult = null;
+            return true;
+        }
+        starterIntroduction = previousIntro;
+        player = originalPlayer;
+        playTimeSessionAnchorMillis = originalAnchor;
+        pendingPlayableMatchConfig = originalPending;
+        pendingPlayableMatchStartedAtMillis = originalPendingStarted;
+        tournamentRun = originalRun;
+        tournamentReview = originalReview;
+        discardPackReveal();
+        System.out.println("The new campaign could not be saved. The previous campaign is available.");
+        return false;
+    }
 
+    private boolean openStarterPacks() {
         System.out.println("Welcome to Election Game Campaign Mode! It seems like you have not yet started with this account.");
         System.out.println("Let's setup your deck with the first opening packs and " + formatPC(STARTING_POLITICAL_CAPITAL) + "!");
         System.out.println();
@@ -1761,20 +2459,210 @@ public class CampaignMode implements Runnable {
         printStatus();
         System.out.println();
 
-        System.out.println("For your first pack, you'll get one 5.0+ rated President. Opening now!");
-        buyPack("Starter Elite Pack", starterElitePack);
+        System.out.println("For your first pack, you'll get one 5.0+ rated card. Opening now!");
+        if (!openStarterPack("Starter Elite Pack", starterElitePack)) {
+            return false;
+        }
 
         System.out.println("Hopefully that card can lead you to glory!");
         System.out.println("Next, let's get 3 mid-tier cards to round out your deck!");
-        buyPack("Starter Mid Pack", starterMidPack);
+        if (!openStarterPack("Starter Mid Pack", starterMidPack)) {
+            return false;
+        }
 
         System.out.println("You're beginning to build out a squad! Here's the last starter pack to fill out your deck:");
-        buyPack("Starter Pack", starterPack);
+        if (!openStarterPack("Starter Pack", starterPack)) {
+            return false;
+        }
 
         System.out.println("Nice! Here's your full beginner deck:");
         player.printCollection();
         printStatus();
-        autosaveCampaign();
+        return true;
+    }
+
+    private boolean openStarterPack(String name, CampaignPack pack) {
+        return openPackInternal(name, pack, false, DUPLICATE_SALE_PERCENT, true, false,
+                CampaignCardRecord.Source.STARTER_DECK);
+    }
+
+    public List<CampaignSet> getSets() {
+        return sets;
+    }
+
+    /** Closing a reveal keeps the copies and expires their source-specific sale prices. */
+    public synchronized void beginPackReveal() {
+        quicksellOffers.clear();
+        openedPacks.clear();
+        packRevealId++;
+        nextOfferId = 1;
+    }
+
+    public void discardPackReveal() {
+        beginPackReveal();
+    }
+
+    public synchronized void discardPackReveal(long revealId) {
+        if (revealId == packRevealId) {
+            discardPackReveal();
+        }
+    }
+
+    public synchronized long getPackRevealId() {
+        return packRevealId;
+    }
+
+    /** One actual opening, in pull order, including any duplicate copies. */
+    static final class OpenedPack {
+        final String name;
+        final CampaignCardRecord.Source source;
+        final List<President> cards;
+
+        final List<Boolean> duplicates;
+
+        OpenedPack(String name, CampaignCardRecord.Source source, List<President> cards,
+                List<Boolean> duplicates) {
+            this.name = name;
+            this.source = source;
+            this.cards = Collections.unmodifiableList(new ArrayList<>(cards));
+            this.duplicates = Collections.unmodifiableList(new ArrayList<>(duplicates));
+        }
+    }
+
+    synchronized List<OpenedPack> getOpenedPacks() {
+        return Collections.unmodifiableList(new ArrayList<>(openedPacks));
+    }
+
+    public static final class QuicksellOffer {
+        private final int id;
+        private final President president;
+        private final int valuePC;
+        private final String packName;
+
+        private QuicksellOffer(int id, President president, int valuePC, String packName) {
+            this.id = id;
+            this.president = president;
+            this.valuePC = valuePC;
+            this.packName = packName;
+        }
+
+        public int getId() { return id; }
+        public President getPresident() { return president; }
+        public int getValuePC() { return valuePC; }
+        public String getPackName() { return packName; }
+    }
+
+    public List<QuicksellOffer> getPendingQuicksellOffers() {
+        return new ArrayList<QuicksellOffer>(quicksellOffers);
+    }
+
+    public int getPendingQuicksellCount() {
+        return quicksellOffers.size();
+    }
+
+    public int getPendingQuicksellPC() {
+        return getPendingQuicksellPC(packRevealId);
+    }
+
+    public int getPendingQuicksellPC(long revealId) {
+        if (revealId != packRevealId) {
+            return 0;
+        }
+        int total = 0;
+        for (QuicksellOffer offer : quicksellOffers) {
+            total += offer.getValuePC();
+        }
+        return total;
+    }
+
+    public boolean quicksellPendingDuplicates(long revealId) {
+        List<Integer> all = new ArrayList<Integer>();
+        for (QuicksellOffer offer : quicksellOffers) {
+            all.add(offer.getId());
+        }
+        return quicksellPendingDuplicates(revealId, all);
+    }
+
+    /** Consume only the selected copies offered by this reveal. Expired or reused IDs fail. */
+    public boolean quicksellPendingDuplicates(long revealId, List<Integer> selectedIds) {
+        if (revealId != packRevealId || selectedIds == null || selectedIds.isEmpty()) {
+            return false;
+        }
+        HashSet<Integer> ids = new HashSet<Integer>(selectedIds);
+        if (ids.size() != selectedIds.size()) {
+            return false;
+        }
+        List<QuicksellOffer> sold = new ArrayList<QuicksellOffer>();
+        Map<String, Integer> counts = new LinkedHashMap<String, Integer>();
+        long total = 0L;
+        for (QuicksellOffer offer : quicksellOffers) {
+            if (ids.contains(offer.getId())) {
+                String name = offer.getPresident().getName();
+                counts.put(name, counts.getOrDefault(name, 0) + 1);
+                total += offer.getValuePC();
+                sold.add(offer);
+            }
+        }
+        if (sold.size() != ids.size() || total + player.getPC() > Integer.MAX_VALUE) {
+            return false;
+        }
+        CampaignPlayer.InventorySnapshot before = player.snapshotInventory();
+        if (!player.removeDuplicates(counts)) {
+            return false;
+        }
+        player.addPC((int) total);
+        if (!autosaveCampaign()) {
+            player.restoreInventory(before);
+            return false;
+        }
+        quicksellOffers.removeAll(sold);
+        return true;
+    }
+
+    /** The cost, reward, bonus and completion are committed to the same save. */
+    public synchronized boolean redeemSet(CampaignSet set, List<President> selection) {
+        if (set == null || !sets.contains(set)) {
+            System.out.println("That Set is unavailable.");
+            return false;
+        }
+        String problem = set.getUnmetRequirement(player, selection);
+        if (problem != null) {
+            System.out.println(problem);
+            return false;
+        }
+        if ((long) player.getPC() + set.getRewardPC() > Integer.MAX_VALUE) {
+            System.out.println("This reward would exceed the Political Capital limit.");
+            return false;
+        }
+        CampaignPlayer.InventorySnapshot before = player.snapshotInventory();
+        if (!set.isAdministration()) {
+            Map<String, Integer> counts = new LinkedHashMap<String, Integer>();
+            for (President card : selection) {
+                String name = CampaignCardRecord.normalizeCardName(card.getName());
+                counts.put(name, counts.getOrDefault(name, 0) + 1);
+            }
+            if (!player.removeDuplicates(counts)) {
+                System.out.println("The selected duplicates are no longer available.");
+                return false;
+            }
+        }
+        beginPackReveal();
+        if (player.recordSetCompletion(set.getId()) && openPackInternal(
+                set.getRewardPackName(), set.buildRewardPack(), false,
+                CampaignEconomy.SET_DUPLICATE_SALE_PERCENT, false, false,
+                CampaignCardRecord.Source.SET_REWARD)) {
+            player.addPC(set.getRewardPC());
+            if (autosaveCampaign()) {
+                if (set.getRewardPC() > 0) {
+                    System.out.println("Set bonus: " + formatPC(set.getRewardPC()) + ".");
+                }
+                return true;
+            }
+        }
+        player.restoreInventory(before);
+        discardPackReveal();
+        System.out.println("Set redemption cancelled. Your cards and Political Capital were restored.");
+        return false;
     }
 
     /**
@@ -1784,28 +2672,43 @@ public class CampaignMode implements Runnable {
      * pack because player.spendPC(0) succeeds and subtracts nothing.
      */
     public boolean buyPack(String packName, CampaignPack pack) {
+        return buyPack(packName, pack, inferCardSource(packName, pack));
+    }
+
+    public synchronized boolean buyPack(
+            String packName, CampaignPack pack, CampaignCardRecord.Source acquisitionSource
+    ) {
+        beginPackReveal();
         return openPackInternal(
-                packName, pack, true, DUPLICATE_SALE_PERCENT, true, true
+                packName, pack, true, DUPLICATE_SALE_PERCENT, true, true,
+                acquisitionSource
         );
     }
 
     /**
      * Opens a pack using custom duplicate handling.
      *
-     * Normal store packs charge their listed cost and use the standard 25%
-     * duplicate refund. Tournament reward packs are free and use the v5
-     * full-value duplicate refund so era farming does not feel punishing.
+     * Every extra copy enters inventory. Its source-specific quicksell offer
+     * lasts only through this reveal. A caller awarding several packs owns
+     * the enclosing save and can show their offers together.
      */
     private boolean openPackInternal(
             String packName, CampaignPack pack, boolean chargeCost,
             double duplicateSalePercent, boolean printStatusAfter,
-            boolean autosaveAfter
+            boolean autosaveAfter, CampaignCardRecord.Source acquisitionSource
     ) {
         if (pack == null) {
             System.out.println("That pack does not exist.");
             return false;
         }
 
+        List<President> pulls = acquisitionSource == CampaignCardRecord.Source.STARTER_DECK && !chargeCost
+                ? pack.pullNewFor(player) : pack.pull();
+        if (pulls.isEmpty()) {
+            System.out.println("No eligible cards were found for " + packName + ".");
+            return false;
+        }
+        CampaignPlayer.InventorySnapshot before = autosaveAfter ? player.snapshotInventory() : null;
         if (chargeCost && !player.spendPC(pack.getCost())) {
             System.out.println("Not enough Political Capital for " + packName + ".");
             System.out.println("  Cost: " + formatPC(pack.getCost()));
@@ -1816,48 +2719,106 @@ public class CampaignMode implements Runnable {
         System.out.println();
         System.out.println("Opened " + packName + "!");
 
-        List<President> pulls = pack.pull();
-        if (pulls.isEmpty()) {
-            System.out.println("  No eligible cards were found for this pack.");
-            if (printStatusAfter) {
-                printStatus();
-            }
-            System.out.println();
-            if (autosaveAfter) {
-                autosaveCampaign();
-            }
-            return true;
-        }
-
         int newCards = 0;
         int duplicates = 0;
-        int duplicatePC = 0;
+        long acquiredAtCampaignMillis = getTotalPlayTimeMillis();
+        long acquiredAtEpochMillis = System.currentTimeMillis();
+        CampaignCardRecord.Source cleanSource = acquisitionSource == null
+                ? CampaignCardRecord.Source.UNKNOWN
+                : acquisitionSource;
 
+        List<Boolean> duplicatePulls = new ArrayList<>(pulls.size());
         for (President president : pulls) {
-            if (player.addPresident(president)) {
+            boolean added = player.addPresident(
+                    president,
+                    cleanSource,
+                    acquiredAtCampaignMillis,
+                    acquiredAtEpochMillis
+            );
+            duplicatePulls.add(!added);
+            if (added) {
                 newCards++;
                 System.out.println("  New card: " + president.toString() + " "
                         + String.format("%.2f", president.getAv()));
             } else {
+                if (!player.addDuplicate(president)) {
+                    if (before != null) {
+                        player.restoreInventory(before);
+                    }
+                    discardPackReveal();
+                    System.out.println("Could not store another copy of " + president.getName() + ".");
+                    return false;
+                }
                 duplicates++;
-                int duplicateValue = getDuplicateSaleValue(president, duplicateSalePercent);
-                duplicatePC += duplicateValue;
-                player.addPC(duplicateValue);
-                System.out.println("  Duplicate: " + president.toString()
-                        + " auto-sold for " + formatPC(duplicateValue) + ".");
+                int duplicateValue = CampaignEconomy.getDuplicateSaleValue(president, duplicateSalePercent);
+                quicksellOffers.add(new QuicksellOffer(nextOfferId++, president, duplicateValue, packName));
+                System.out.println("  Duplicate: " + president.getName() + " stored (+1).");
             }
         }
 
         System.out.println("  Summary: " + newCards + " new, " + duplicates
-                + " duplicates, " + formatPC(duplicatePC) + " from duplicates.");
+                + (duplicates == 1 ? " duplicate stored." : " duplicates stored."));
         if (printStatusAfter) {
             printStatus();
         }
         System.out.println();
-        if (autosaveAfter) {
-            autosaveCampaign();
+        if (autosaveAfter && !autosaveCampaign()) {
+            player.restoreInventory(before);
+            discardPackReveal();
+            System.out.println("Pack cancelled because the campaign could not be saved.");
+            return false;
         }
+        openedPacks.add(new OpenedPack(packName, cleanSource, pulls, duplicatePulls));
         return true;
+    }
+
+    /**
+     * Keeps the long-standing two-argument buyPack API compatible while giving
+     * every normal/starter pack a stable acquisition source. Dynamic targeted
+     * and reward packs pass their source explicitly.
+     */
+    private CampaignCardRecord.Source inferCardSource(
+            String packName, CampaignPack pack
+    ) {
+        if (pack == starterElitePack || pack == starterMidPack || pack == starterPack) {
+            return CampaignCardRecord.Source.STARTER_DECK;
+        }
+        if (pack == campaignTrailPack) {
+            return CampaignCardRecord.Source.CAMPAIGN_TRAIL_PACK;
+        }
+        if (pack == fillerPack) {
+            return CampaignCardRecord.Source.FILLER_PACK;
+        }
+        if (pack == starPack) {
+            return CampaignCardRecord.Source.STAR_PACK;
+        }
+        if (pack == standardPack) {
+            return CampaignCardRecord.Source.STANDARD_PACK;
+        }
+        if (pack == elitePack) {
+            return CampaignCardRecord.Source.ELITE_PACK;
+        }
+
+        String cleanName = packName == null ? "" : packName.trim().toLowerCase();
+        if (cleanName.startsWith("starter")) {
+            return CampaignCardRecord.Source.STARTER_DECK;
+        }
+        if ("campaign trail pack".equals(cleanName)) {
+            return CampaignCardRecord.Source.CAMPAIGN_TRAIL_PACK;
+        }
+        if ("filler pack".equals(cleanName)) {
+            return CampaignCardRecord.Source.FILLER_PACK;
+        }
+        if ("star pack".equals(cleanName)) {
+            return CampaignCardRecord.Source.STAR_PACK;
+        }
+        if ("standard pack".equals(cleanName)) {
+            return CampaignCardRecord.Source.STANDARD_PACK;
+        }
+        if ("elite pack".equals(cleanName)) {
+            return CampaignCardRecord.Source.ELITE_PACK;
+        }
+        return CampaignCardRecord.Source.UNKNOWN;
     }
 
     /*** V9.0 ERA ROTATION / TOURNAMENT PROGRESSION METHODS ***/
@@ -2036,11 +2997,7 @@ public class CampaignMode implements Runnable {
     }
 
     public void recordTournamentAttemptStarted(CampaignTournament tournament) {
-        if (player == null || tournament == null) {
-            return;
-        }
-        player.recordTournamentAttemptStarted(tournament.getId());
-        autosaveCampaign();
+        beginTournamentRun(tournament);
     }
 
     public CampaignTournamentRecord getTournamentRecord(CampaignTournament tournament) {
@@ -2101,6 +3058,14 @@ public class CampaignMode implements Runnable {
         return FIRST_TOURNAMENT_TITLE_BONUS_PC;
     }
 
+    public int getTournamentRoundSouvenirCardCount(int roundNumber) {
+        return CampaignEconomy.getTournamentRoundSouvenirCardCount(roundNumber);
+    }
+
+    public int getFirstTournamentTitleChampionCardCount() {
+        return FIRST_TOURNAMENT_TITLE_CHAMPION_CARDS;
+    }
+
     /*** TOURNAMENT METHODS ***/
 
     public List<CampaignTournament> getEraTournaments() {
@@ -2147,7 +3112,7 @@ public class CampaignMode implements Runnable {
     }
 
     public CampaignPack getEraProspectPack(CampaignTournament tournament) {
-        if (tournament == null) {
+        if (tournament == null || tournament.isTagTournament()) {
             return null;
         }
         return new CampaignPack(
@@ -2161,15 +3126,23 @@ public class CampaignMode implements Runnable {
     }
 
     public boolean buyEraProspectPack(CampaignTournament tournament) {
-        if (tournament == null) {
+        if (tournament == null || tournament.isTagTournament()) {
             System.out.println("That tournament scope does not exist.");
             return false;
         }
-        return buyPack(getEraProspectPackName(tournament), getEraProspectPack(tournament));
+        return buyPack(
+                getEraProspectPackName(tournament),
+                getEraProspectPack(tournament),
+                CampaignCardRecord.Source.ERA_PROSPECT_PACK
+        );
     }
 
     public int getTagProspectPackCost() {
         return TAG_PROSPECT_PACK_COST;
+    }
+
+    public int getTagProspectPackCost(CampaignTournament tournament) {
+        return CampaignEconomy.getTagProspectPackCost(tournament);
     }
 
     public String getTagProspectPackName(CampaignTournament tournament) {
@@ -2179,13 +3152,18 @@ public class CampaignMode implements Runnable {
         return tournament.getScopeName() + " Prospect Pack";
     }
 
+    public boolean isTagProspectPackAvailable(CampaignTournament tournament) {
+        return tournament != null && tournament.isTagTournament()
+                && CampaignEconomy.isProspectPackScopeAvailable(tournament);
+    }
+
     public CampaignPack getTagProspectPack(CampaignTournament tournament) {
-        if (tournament == null || !tournament.isTagTournament()) {
+        if (!isTagProspectPackAvailable(tournament)) {
             return null;
         }
         return new CampaignPack(
                 TAG_PROSPECT_PACK_CARD_COUNT,
-                TAG_PROSPECT_PACK_COST,
+                getTagProspectPackCost(tournament),
                 TAG_PROSPECT_PACK_MIN_RATING,
                 TAG_PROSPECT_PACK_MAX_RATING,
                 getPresidentsForTournament(tournament),
@@ -2194,11 +3172,15 @@ public class CampaignMode implements Runnable {
     }
 
     public boolean buyTagProspectPack(CampaignTournament tournament) {
-        if (tournament == null || !tournament.isTagTournament()) {
-            System.out.println("That tag tournament scope does not exist.");
+        if (!isTagProspectPackAvailable(tournament)) {
+            System.out.println("That tag does not have a Prospect Pack in the store.");
             return false;
         }
-        return buyPack(getTagProspectPackName(tournament), getTagProspectPack(tournament));
+        return buyPack(
+                getTagProspectPackName(tournament),
+                getTagProspectPack(tournament),
+                CampaignCardRecord.Source.TAG_PROSPECT_PACK
+        );
     }
 
     public int getStateCampaignTrailPackCost() {
@@ -2234,7 +3216,11 @@ public class CampaignMode implements Runnable {
             System.out.println("That state pack does not exist.");
             return false;
         }
-        return buyPack(getStateCampaignTrailPackName(state), pack);
+        return buyPack(
+                getStateCampaignTrailPackName(state),
+                pack,
+                CampaignCardRecord.Source.STATE_CAMPAIGN_TRAIL_PACK
+        );
     }
 
     public int getIdeologyStarPackCost() {
@@ -2270,74 +3256,34 @@ public class CampaignMode implements Runnable {
             System.out.println("That ideology pack does not exist.");
             return false;
         }
-        return buyPack(getIdeologyStarPackName(ideology), pack);
+        return buyPack(
+                getIdeologyStarPackName(ideology),
+                pack,
+                CampaignCardRecord.Source.IDEOLOGY_STAR_PACK
+        );
+    }
+
+    private void indexPackCard(Map<String, List<President>> pools, String scope, President card) {
+        String label = cleanPackFilterText(scope);
+        if (!label.isEmpty()) {
+            pools.computeIfAbsent(label, key -> new ArrayList<>()).add(card);
+        }
     }
 
     public List<String> getAvailableStatePackStates() {
-        ArrayList<String> states = new ArrayList<String>();
-        if (allPresidents != null) {
-            for (President president : allPresidents) {
-                if (president != null) {
-                    addUniquePackFilterValue(states, president.getState());
-                }
-            }
-        }
-        Collections.sort(states, String.CASE_INSENSITIVE_ORDER);
-        return states;
+        return new ArrayList<>(statePackPools.keySet());
     }
 
     public List<String> getAvailableIdeologyPackIdeologies() {
-        ArrayList<String> ideologies = new ArrayList<String>();
-        if (allPresidents != null) {
-            for (President president : allPresidents) {
-                if (president != null) {
-                    addUniquePackFilterValue(ideologies, president.getIdeology());
-                }
-            }
-        }
-        Collections.sort(ideologies, String.CASE_INSENSITIVE_ORDER);
-        return ideologies;
+        return new ArrayList<>(ideologyPackPools.keySet());
     }
 
     public List<President> getPresidentsForState(String state) {
-        String cleanState = cleanPackFilterText(state);
-        ArrayList<President> eligiblePresidents = new ArrayList<President>();
-        if (cleanState.isEmpty() || allPresidents == null) {
-            return eligiblePresidents;
-        }
-        for (President president : allPresidents) {
-            if (president != null && cleanState.equalsIgnoreCase(president.getState())) {
-                eligiblePresidents.add(president);
-            }
-        }
-        return eligiblePresidents;
+        return new ArrayList<>(statePackPools.getOrDefault(cleanPackFilterText(state), Collections.emptyList()));
     }
 
     public List<President> getPresidentsForIdeology(String ideology) {
-        String cleanIdeology = cleanPackFilterText(ideology);
-        ArrayList<President> eligiblePresidents = new ArrayList<President>();
-        if (cleanIdeology.isEmpty() || allPresidents == null) {
-            return eligiblePresidents;
-        }
-        for (President president : allPresidents) {
-            if (president != null && cleanIdeology.equalsIgnoreCase(president.getIdeology())) {
-                eligiblePresidents.add(president);
-            }
-        }
-        return eligiblePresidents;
-    }
-
-    private void addUniquePackFilterValue(List<String> values, String value) {
-        String cleanValue = cleanPackFilterText(value);
-        if (cleanValue.isEmpty()) {
-            return;
-        }
-        for (String existing : values) {
-            if (existing.equalsIgnoreCase(cleanValue)) {
-                return;
-            }
-        }
-        values.add(cleanValue);
+        return new ArrayList<>(ideologyPackPools.getOrDefault(cleanPackFilterText(ideology), Collections.emptyList()));
     }
 
     private String cleanPackFilterText(String value) {
@@ -2367,45 +3313,46 @@ public class CampaignMode implements Runnable {
         return eligiblePresidents;
     }
 
-    public List<President> getCpuPresidentsForTournamentRound(
-            CampaignTournament tournament, int roundNumber
-    ) {
-        double minimumRating = getTournamentCpuMinRating(roundNumber);
-        List<President> filtered = getPresidentsForTournament(tournament, minimumRating);
+    static final class TournamentCpuPool {
+        final String difficulty;
+        final double minimum;
+        final List<President> cards;
+        final boolean allRatings;
 
-        // If a tournament scope is too thin at the requested round floor, fall back to the
-        // full same-scope pool instead of blocking the tournament or reusing a
-        // tiny CPU deck.
-        if (filtered.size() >= CampaignTournament.REQUIRED_TOURNAMENT_CARDS) {
-            return filtered;
+        TournamentCpuPool(String difficulty, double minimum, List<President> cards, boolean allRatings) {
+            this.difficulty = difficulty;
+            this.minimum = minimum;
+            this.cards = cards;
+            this.allRatings = allRatings;
         }
-        return getPresidentsForTournament(tournament);
+
+        String opponentLabel() {
+            String ratings = allRatings ? "All ratings" : String.format(Locale.US, "%.1f+ cards", minimum);
+            return difficulty + " CPU · " + ratings;
+        }
     }
 
-    private double getTournamentCpuMinRating(int roundNumber) {
-        if (roundNumber <= 1) {
-            return TOURNAMENT_ROUND_1_CPU_MIN_RATING;
-        }
-        if (roundNumber == 2) {
-            return TOURNAMENT_ROUND_2_CPU_MIN_RATING;
-        }
-        return TOURNAMENT_ROUND_3_CPU_MIN_RATING;
+    TournamentCpuPool getTournamentCpuPool(CampaignTournament tournament, int roundNumber) {
+        int round = Math.max(1, Math.min(roundNumber, 3));
+        double minimum = CampaignEconomy.getTournamentRoundCpuMinimumRating(round);
+        List<President> cards = getPresidentsForTournament(tournament, minimum);
+        boolean allRatings = cards.size() < CampaignTournament.REQUIRED_TOURNAMENT_CARDS;
+        if (allRatings) cards = getPresidentsForTournament(tournament);
+        return new TournamentCpuPool(CampaignEconomy.getTournamentRoundDifficulty(round), minimum, cards, allRatings);
+    }
+
+    public List<President> getCpuPresidentsForTournamentRound(CampaignTournament tournament, int roundNumber) {
+        return getTournamentCpuPool(tournament, roundNumber).cards;
     }
 
     public String getTournamentCpuDeckDescription(CampaignTournament tournament, int roundNumber) {
-        double minimumRating = getTournamentCpuMinRating(roundNumber);
-        List<President> filtered = getPresidentsForTournament(tournament, minimumRating);
-        List<President> fallback = getPresidentsForTournament(tournament);
-        if (filtered.size() >= CampaignTournament.REQUIRED_TOURNAMENT_CARDS) {
-            return String.format("%.1f+ %s CPU pool (%d cards)",
-                    minimumRating,
-                    tournament == null ? "era" : tournament.getScopeName(),
-                    filtered.size());
+        TournamentCpuPool pool = getTournamentCpuPool(tournament, roundNumber);
+        String scope = tournament == null ? "era" : tournament.getScopeName();
+        if (pool.allRatings) {
+            return String.format(Locale.US, "full %s CPU pool (%d cards; fewer than %d rated %.1f+)",
+                    scope, pool.cards.size(), CampaignTournament.REQUIRED_TOURNAMENT_CARDS, pool.minimum);
         }
-        return String.format("full %s CPU pool (%d cards; %.1f+ fallback unavailable)",
-                tournament == null ? "era" : tournament.getScopeName(),
-                fallback.size(),
-                minimumRating);
+        return String.format(Locale.US, "%.1f+ %s CPU pool (%d cards)", pool.minimum, scope, pool.cards.size());
     }
 
     public List<President> getOwnedPresidentsForTournament(CampaignTournament tournament) {
@@ -2424,7 +3371,7 @@ public class CampaignMode implements Runnable {
     }
 
     public int getOwnedCountForTournament(CampaignTournament tournament) {
-        return getOwnedPresidentsForTournament(tournament).size();
+        return tournament == null || player == null ? 0 : player.countOwnedForTournament(tournament);
     }
 
     public boolean canEnterTournament(CampaignTournament tournament) {
@@ -2460,36 +3407,25 @@ public class CampaignMode implements Runnable {
     /**
      * Plays one round of a tournament through the v06 config/result bridge.
      *
-     * The overload without a supplied deck auto-builds the current best 10-card
-     * tournament deck. The overload with a supplied deck lets the GUI freeze the deck
-     * at tournament entry, so reward cards pulled after Round 1 do not quietly
-     * upgrade the Round 2/Final deck inside the same tournament run.
+     * The first round locks the best ten cards. Subsequent rounds use the same
+     * saved editions even when a reward has improved the player's collection.
      */
     public boolean playTournamentRound(CampaignTournament tournament, int roundNumber) {
-        return playTournamentRound(tournament, roundNumber, getTournamentActiveDeck(tournament));
+        return playTournamentRound(tournament, roundNumber, null);
     }
 
-    public boolean playTournamentRound(
+    public synchronized boolean playTournamentRound(
             CampaignTournament tournament, int roundNumber, List<President> tournamentDeck
     ) {
-        if (tournament == null) {
-            System.out.println("That tournament does not exist.");
+        if (!canStartTournamentRound(tournament, roundNumber)) {
             return false;
         }
 
-        if (roundNumber < 1 || roundNumber > 3) {
-            System.out.println("Tournament round must be 1, 2, or 3.");
+        List<President> usableTournamentDeck = tournamentRun == null ? getTournamentActiveDeck(tournament) : tournamentRun.deck;
+        if (tournamentDeck != null && !sameTournamentDeck(usableTournamentDeck, tournamentDeck)) {
+            System.out.println("This round must use the locked tournament deck.");
             return false;
         }
-
-        if (!canEnterTournament(tournament)) {
-            System.out.println(getTournamentEligibilityText(tournament));
-            return false;
-        }
-
-        List<President> usableTournamentDeck = tournamentDeck == null
-                ? getTournamentActiveDeck(tournament)
-                : new ArrayList<President>(tournamentDeck);
         List<President> cpuTournamentPool = getCpuPresidentsForTournamentRound(tournament, roundNumber);
 
         System.out.println();
@@ -2509,6 +3445,9 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
+        if (!beginTournamentRun(tournament)) {
+            return false;
+        }
         String difficulty = tournament.getRoundDifficulty(roundNumber);
         System.out.println("Round " + roundNumber + " opponent: " + difficulty
                 + " AI using " + getTournamentCpuDeckDescription(tournament, roundNumber) + ".");
@@ -2538,7 +3477,10 @@ public class CampaignMode implements Runnable {
             return;
         }
 
-        List<President> tournamentDeck = getTournamentActiveDeck(tournament);
+        if (!canStartTournamentRound(tournament, getNextTournamentRound())) {
+            return;
+        }
+        List<President> tournamentDeck = tournamentRun == null ? getTournamentActiveDeck(tournament) : tournamentRun.deck;
 
         System.out.println();
         System.out.println("Entering " + tournament.getTournamentName());
@@ -2554,8 +3496,6 @@ public class CampaignMode implements Runnable {
             return;
         }
 
-        recordTournamentAttemptStarted(tournament);
-
         System.out.println("Tournament Deck:");
         for (President president : tournamentDeck) {
             System.out.println("  - " + president.toString() + " "
@@ -2564,8 +3504,9 @@ public class CampaignMode implements Runnable {
         System.out.println("Tournament Deck Strength: "
                 + String.format("%.2f", calculateDeckStrength(tournamentDeck)));
 
-        int roundsWon = 0;
-        for (int round = 1; round <= 3; round++) {
+        int firstRound = getNextTournamentRound();
+        int roundsWon = firstRound - 1;
+        for (int round = firstRound; round <= 3; round++) {
             boolean wonRound = playTournamentRound(tournament, round, tournamentDeck);
             if (!wonRound) {
                 break;
@@ -2579,41 +3520,90 @@ public class CampaignMode implements Runnable {
         printStatus();
     }
 
-    private void awardTournamentSouvenirPack(CampaignTournament tournament) {
+    private String formatTournamentReward(int pcReward, int cardCount, String packName) {
+        String cardReward = formatCardRewardCount(cardCount, packName);
+        if (pcReward > 0 && !cardReward.isEmpty()) {
+            return formatPC(pcReward) + " + " + cardReward;
+        }
+        if (pcReward > 0) {
+            return formatPC(pcReward);
+        }
+        if (!cardReward.isEmpty()) {
+            return cardReward;
+        }
+        return "No reward";
+    }
+
+    private String formatCardRewardCount(int cardCount, String packName) {
+        if (cardCount <= 0) {
+            return "";
+        }
+        if (cardCount == 1) {
+            return packName;
+        }
+        return cardCount + " " + packName + " cards";
+    }
+
+    private boolean awardTournamentSouvenirPack(CampaignTournament tournament, int cardCount) {
+        if (cardCount <= 0) {
+            return true;
+        }
         CampaignPack pack = new CampaignPack(
-                1,
+                cardCount,
                 0,
                 CampaignTournament.SOUVENIR_MIN_RATING,
                 CampaignTournament.SOUVENIR_MAX_RATING,
                 getPresidentsForTournament(tournament),
                 null
         );
-        openPackInternal(
-                tournament.getSouvenirPackName(),
+        if (!pack.hasEligibleCards()) {
+            System.out.println("No eligible cards in " + tournament.getSouvenirPackName() + ".");
+            return true;
+        }
+        return openPackInternal(
+                formatCardRewardCount(cardCount, tournament.getSouvenirPackName()),
                 pack,
                 false,
                 CampaignTournament.TOURNAMENT_DUPLICATE_SALE_PERCENT,
                 false,
-                false
+                false,
+                CampaignCardRecord.Source.TOURNAMENT_SOUVENIR
         );
     }
 
-    private void awardTournamentChampionPack(CampaignTournament tournament) {
-        CampaignPack pack = new CampaignPack(
-                1,
+    int getAvailableChampionCardCount(CampaignTournament tournament) {
+        int count = getFirstTournamentTitleChampionCardCount();
+        return Math.min(count, tournamentChampionPack(tournament, count).eligibleCards().size());
+    }
+
+    private CampaignPack tournamentChampionPack(CampaignTournament tournament, int cardCount) {
+        return new CampaignPack(
+                cardCount,
                 0,
                 CampaignTournament.CHAMPION_MIN_RATING,
                 CampaignTournament.CHAMPION_MAX_RATING,
                 getPresidentsForTournament(tournament),
                 null
         );
-        openPackInternal(
-                tournament.getChampionPackName(),
+    }
+
+    private boolean awardTournamentChampionPack(CampaignTournament tournament, int cardCount) {
+        if (cardCount <= 0) {
+            return true;
+        }
+        CampaignPack pack = tournamentChampionPack(tournament, cardCount);
+        if (!pack.hasEligibleCards()) {
+            System.out.println("No eligible cards in " + tournament.getChampionPackName() + ".");
+            return true;
+        }
+        return openPackInternal(
+                formatCardRewardCount(cardCount, tournament.getChampionPackName()),
                 pack,
                 false,
                 CampaignTournament.TOURNAMENT_DUPLICATE_SALE_PERCENT,
                 false,
-                false
+                false,
+                CampaignCardRecord.Source.TOURNAMENT_CHAMPION
         );
     }
 
@@ -2642,7 +3632,7 @@ public class CampaignMode implements Runnable {
         if (player.getActiveDeckSize() < player.getActiveDeckMaxSize()) {
             System.out.println("Your Active Deck is not ready yet.");
             System.out.println("  Current Active Deck: " + player.getActiveDeckSize()
-                    + "/" + player.getActiveDeckMaxSize() + " Presidents");
+                    + "/" + player.getActiveDeckMaxSize() + " cards");
             System.out.println("  Open more packs until you have a full Active Deck.");
             return;
         }
@@ -2664,7 +3654,8 @@ public class CampaignMode implements Runnable {
         return new MatchResult(
                 result.didPlayerWin(),
                 result.getPlayerRoundsWon(),
-                result.getCpuRoundsWon()
+                result.getCpuRoundsWon(),
+                result.getObjectiveMatch()
         );
     }
 
@@ -2686,7 +3677,7 @@ public class CampaignMode implements Runnable {
         AI playerAI = (AI) match.getPlayer1();
         AI cpuAI = (AI) match.getPlayer2();
         playerAI.setDifficulty(PLAYER_SIM_AI_DIFFICULTY);
-        cpuAI.setDifficulty(getCpuAIDifficulty(difficulty));
+        cpuAI.setDifficulty(getCpuAIDifficulty(config, difficulty));
 
         Deck playerPresidentDeck = match.getPlayer1PresidentDeck();
         Deck cpuPresidentDeck = match.getPlayer2PresidentDeck();
@@ -2736,7 +3727,7 @@ public class CampaignMode implements Runnable {
             roundNumber++;
         }
 
-        return new MatchResult(match.checkWinner() == 1, playerRoundsWon, cpuRoundsWon);
+        return new MatchResult(match.checkWinner() == 1, playerRoundsWon, cpuRoundsWon, match.snapshotObjectives());
     }
 
     private String normalizeMatchDifficulty(String matchDifficulty) {
@@ -2762,6 +3753,16 @@ public class CampaignMode implements Runnable {
         } else {
             return MEDIUM_CPU_AI_DIFFICULTY;
         }
+    }
+
+    private double getCpuAIDifficulty(CampaignMatchConfig config, String difficulty) {
+        if (config != null && config.isLeagueMatch()) {
+            CampaignLeagueDivision division = getLeagueDivisionById(config.getLeagueDivisionId());
+            if (division != null) {
+                return division.getCpuAiDifficulty();
+            }
+        }
+        return getCpuAIDifficulty(difficulty);
     }
 
     private double getCpuMinRating(String difficulty) {
@@ -2863,7 +3864,10 @@ public class CampaignMode implements Runnable {
         private int playerRoundsWon;
         private int cpuRoundsWon;
 
-        private MatchResult(boolean playerWon, int playerRoundsWon, int cpuRoundsWon) {
+        private final ObjectiveMatch objectives;
+
+        private MatchResult(boolean playerWon, int playerRoundsWon, int cpuRoundsWon, ObjectiveMatch objectives) {
+            this.objectives = objectives;
             this.playerWon = playerWon;
             this.playerRoundsWon = playerRoundsWon;
             this.cpuRoundsWon = cpuRoundsWon;
@@ -2883,7 +3887,42 @@ public class CampaignMode implements Runnable {
     }
 
     public boolean saveCampaignToSlot(int slot) {
-        return saveCampaignToSlot(slot, true);
+        int previous = activeSaveSlot;
+        boolean saved = saveCampaignToSlot(slot, true);
+        if (saved && previous != slot) {
+            discardPackReveal();
+        }
+        return saved;
+    }
+
+    private List<CampaignObjective> creditPlaceholderRewards() {
+        List<CampaignObjective> credited = new ArrayList<>();
+        for (CampaignObjective objective : CampaignObjective.values()) {
+            if (player.getObjectiveProgress().hasPlaceholderClaim(objective) && creditObjectiveReward(objective)) {
+                credited.add(objective);
+            }
+        }
+        return credited;
+    }
+
+    private boolean creditObjectiveReward(CampaignObjective objective) {
+        if ((long) player.getPC() + objective.getRewardPC() > Integer.MAX_VALUE
+                || !player.getObjectiveProgress().markRewardClaimed(objective)) return false;
+        player.addPC(objective.getRewardPC());
+        return true;
+    }
+
+    public synchronized boolean collectObjectiveReward(CampaignObjective objective) {
+        if (player == null || objective == null) return false;
+        CampaignObjectiveProgress progress = player.getObjectiveProgress();
+        boolean placeholder = progress.hasPlaceholderClaim(objective);
+        int balance = player.getPC();
+        if (!creditObjectiveReward(objective)) return false;
+        if (autosaveCampaign()) return true;
+
+        player.setPC(balance);
+        progress.undoRewardClaim(objective, placeholder);
+        return false;
     }
 
     private boolean autosaveCampaign() {
@@ -2894,71 +3933,86 @@ public class CampaignMode implements Runnable {
         return saveCampaignToSlot(activeSaveSlot, printMessage);
     }
 
-    private boolean saveCampaignToSlot(int slot, boolean printMessage) {
+    private synchronized boolean saveCampaignToSlot(int slot, boolean printMessage) {
+        if (player == null) return false;
         if (!isValidSaveSlot(slot)) {
             System.out.println("Invalid save slot: " + slot + ".");
             return false;
         }
 
-        activeSaveSlot = slot;
         flushPlayTimeToPlayer();
         ensureSaveDirectoryExists();
-        writeActiveSaveSlot(slot);
 
         File saveFile = getSaveSlotFile(slot);
-        File parent = saveFile.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
+        boolean previousSaveExisted = saveFile.exists();
+        CampaignMilestones milestones = new CampaignMilestones(player, sets);
 
-        BufferedWriter writer = null;
-        try {
-            writer = new BufferedWriter(new FileWriter(saveFile));
-            writer.write(SAVE_VERSION);
-            writer.newLine();
-            writer.write("NAME=" + player.getName());
-            writer.newLine();
-            writer.write("PC=" + player.getPC());
-            writer.newLine();
-            writer.write("WINS=" + player.getWins());
-            writer.newLine();
-            writer.write("LOSSES=" + player.getLosses());
-            writer.newLine();
-            writer.write("CARDS=");
-            writeCardCsvRow(writer, player.getPresidentCollection());
-            writer.newLine();
-            writer.write("ACTIVE_DECK_MODE=" + player.getActiveDeckMode());
-            writer.newLine();
-            writer.write("ACTIVE_DECK=" + player.getCustomActiveDeckCsv());
-            writer.newLine();
-            writer.write("PLAY_TIME_MILLIS=" + player.getTotalPlayTimeMillis());
-            writer.newLine();
-            writer.write("TOURNAMENT_RECORDS=" + player.getTournamentRecordsSaveString());
-            writer.newLine();
-            writer.write("LEAGUE_ACTIVE_SEASON=" + player.getActiveLeagueSeasonSaveString());
-            writer.newLine();
-            writer.write("LEAGUE_RECORDS=" + player.getLeagueRecordsSaveString());
-            writer.newLine();
-            writePendingPlayableMatchFields(writer);
-
-            if (printMessage) {
-                System.out.println("Campaign saved to Save Slot " + slot + " ("
-                        + saveFile.getPath() + ").");
-            }
-            return true;
-        } catch (IOException e) {
-            System.out.println("Could not save campaign to Save Slot " + slot
-                    + " (" + saveFile.getPath() + ").");
-            return false;
-        } finally {
-            try {
-                if (writer != null) {
-                    writer.close();
+        CampaignSaveManager.Result result = CampaignSaveManager.writeAtomically(
+                saveFile,
+                getAutomaticBackupFile(slot),
+                writer -> {
+                    writer.write(SAVE_VERSION);
+                    writer.newLine();
+                    writer.write("NAME=" + player.getName());
+                    writer.newLine();
+                    writer.write("PC=" + player.getPC());
+                    writer.newLine();
+                    writer.write("WINS=" + player.getWins());
+                    writer.newLine();
+                    writer.write("LOSSES=" + player.getLosses());
+                    writer.newLine();
+                    writer.write("CARDS=");
+                    writeCardCsvRow(writer, player.getPresidentCollection());
+                    writer.newLine();
+                    writer.write("CARD_RECORDS=" + player.getCardRecordsSaveString());
+                    writer.newLine();
+                    writer.write("DUPLICATE_COUNTS=" + player.getDuplicateCountsSaveString());
+                    writer.newLine();
+                    writer.write("SET_COMPLETIONS=" + player.getSetCompletionsSaveString());
+                    writer.newLine();
+                    writer.write(CampaignObjectiveProgress.SAVE_FIELD + "=" + milestones.forSave().toSaveString());
+                    writer.newLine();
+                    if (starterIntroduction != null) {
+                        writer.write("STARTER_INTRO=" + starterIntroduction.encode());
+                        writer.newLine();
+                    }
+                    writer.write("ACTIVE_DECK_MODE=" + player.getActiveDeckMode());
+                    writer.newLine();
+                    writer.write("ACTIVE_DECK=" + player.getCustomActiveDeckCsv());
+                    writer.newLine();
+                    writer.write("PLAY_TIME_MILLIS=" + player.getTotalPlayTimeMillis());
+                    writer.newLine();
+                    writer.write("TOURNAMENT_RECORDS=" + player.getTournamentRecordsSaveString());
+                    writer.newLine();
+                    writeTournamentRunFields(writer);
+                    writer.write("LEAGUE_ACTIVE_SEASON=" + player.getActiveLeagueSeasonSaveString());
+                    writer.newLine();
+                    writer.write("LEAGUE_RECORDS=" + player.getLeagueRecordsSaveString());
+                    writer.newLine();
+                    writePendingPlayableMatchFields(writer);
+                    player.matchHistory.write(writer);
                 }
-            } catch (IOException e) {
-                System.out.println("Could not close save file cleanly.");
+        );
+
+        if (!result.isSuccess()) {
+            System.out.println("Could not save campaign to Save Slot " + slot
+                    + " (" + saveFile.getPath() + "): " + result.getMessage());
+            return false;
+        }
+        milestones.commit();
+        announceSavedAchievements();
+        activeSaveSlot = slot;
+        writeActiveSaveSlot(slot);
+
+        if (printMessage) {
+            System.out.println("Campaign saved safely to Save Slot " + slot + " ("
+                    + saveFile.getPath() + ").");
+            if (previousSaveExisted) {
+                System.out.println("Previous version preserved as automatic backup at "
+                        + getAutomaticBackupFile(slot).getPath() + ".");
             }
         }
+        return true;
     }
 
     private void writeCardCsvRow(BufferedWriter writer, List<President> cards) throws IOException {
@@ -2977,6 +4031,71 @@ public class CampaignMode implements Runnable {
             writer.write(president.getName());
             firstCard = false;
         }
+    }
+
+    private void writeTournamentRunFields(BufferedWriter writer) throws IOException {
+        if (tournamentReview != null) {
+            writer.write("TOURNAMENT_REVIEW_ID=" + tournamentReview.getTournament().getId());
+            writer.newLine();
+            writer.write("TOURNAMENT_REVIEW=" + tournamentReview.toSaveString());
+            writer.newLine();
+        }
+        if (tournamentRun != null) {
+            writer.write("TOURNAMENT_RUN_ID=" + tournamentRun.tournament.getId());
+            writer.newLine();
+            writer.write("TOURNAMENT_RUN_ROUND=" + tournamentRun.round);
+            writer.newLine();
+            writer.write("TOURNAMENT_RUN_SWEEP=" + tournamentRun.sweepStillPossible);
+            writer.newLine();
+            writer.write("TOURNAMENT_RUN_DECK=");
+            writeCardCsvRow(writer, tournamentRun.deck);
+            writer.newLine();
+        }
+    }
+
+    private CampaignTournamentFinish loadTournamentReview(Map<String, String> fields) {
+        String data = fields.get("TOURNAMENT_REVIEW");
+        CampaignTournament event = getTournamentById(fields.get("TOURNAMENT_REVIEW_ID"));
+        if (data != null && event != null) {
+            try {
+                CampaignTournamentFinish review = CampaignTournamentFinish.fromSaveString(
+                        event, data, player::findOwnedPresident);
+                if (tournamentRun == null ? review.isFinished()
+                        : tournamentRun.tournament.equals(event) && !review.isFinished()
+                        && review.getScores().size() == tournamentRun.round - 1) {
+                    return review;
+                }
+            } catch (IllegalArgumentException e) {
+                System.out.println("Tournament review could not be read: " + e.getMessage());
+            }
+        }
+        return tournamentRun == null ? null
+                : CampaignTournamentFinish.start(tournamentRun.tournament, tournamentRun.round);
+    }
+
+    private TournamentRun loadTournamentRun(Map<String, String> fields) {
+        if (!fields.containsKey("TOURNAMENT_RUN_ID") && !fields.containsKey("TOURNAMENT_RUN_ROUND")
+                && !fields.containsKey("TOURNAMENT_RUN_DECK")) {
+            return null;
+        }
+        CampaignTournament tournament = getTournamentById(cleanSaveField(fields.get("TOURNAMENT_RUN_ID"), ""));
+        int round = parseOptionalPositiveInt(fields.get("TOURNAMENT_RUN_ROUND"), 0);
+        String csv = cleanSaveField(fields.get("TOURNAMENT_RUN_DECK"), "");
+        List<President> deck = loadOwnedCardsFromCsvRow(player, csv);
+        if (tournament != null && round >= 1 && round <= 3 && deck.size() == tournament.getRequiredCards()
+                && csv.split(",", -1).length == deck.size()) {
+            for (President card : deck) {
+                if (!tournament.matchesPresident(card)) {
+                    System.out.println("Saved tournament run ignored: locked deck contains an ineligible card.");
+                    return null;
+                }
+            }
+            // A saved first-round bracket has no prior results. Older mid-run saves have no round scores.
+            boolean sweep = round == 1 || parseSaveBoolean(fields.get("TOURNAMENT_RUN_SWEEP"));
+            return new TournamentRun(tournament, deck, round, sweep);
+        }
+        System.out.println("Saved tournament run could not be restored: its event, round or locked deck is invalid.");
+        return null;
     }
 
     private void writePendingPlayableMatchFields(BufferedWriter writer) throws IOException {
@@ -3019,7 +4138,7 @@ public class CampaignMode implements Runnable {
         return loadCampaignFromSlot(activeSaveSlot);
     }
 
-    public boolean loadCampaignFromSlot(int slot) {
+    public synchronized boolean loadCampaignFromSlot(int slot) {
         migrateLegacySingleSaveIfNeeded();
 
         if (!isValidSaveSlot(slot)) {
@@ -3033,45 +4152,84 @@ public class CampaignMode implements Runnable {
             return false;
         }
 
+        int previousSlot = activeSaveSlot;
+        CampaignPlayer previousPlayer = player;
+        StarterIntroduction previousIntro = starterIntroduction;
+        TournamentRun previousRun = tournamentRun;
+        CampaignTournamentFinish previousReview = tournamentReview;
+        CampaignMatchConfig previousPending = pendingPlayableMatchConfig;
+        long previousStarted = pendingPlayableMatchStartedAtMillis;
+        long previousAnchor = playTimeSessionAnchorMillis;
+        boolean loaded = false;
         activeSaveSlot = slot;
-        writeActiveSaveSlot(slot);
-
-        BufferedReader reader = null;
         try {
-            reader = new BufferedReader(new FileReader(saveFile));
+            // A recovered forfeit replaces the primary file. Release the Windows file handle first.
+            String contents = new String(Files.readAllBytes(saveFile.toPath()), Charset.defaultCharset());
+            BufferedReader reader = new BufferedReader(new StringReader(contents));
             String version = reader.readLine();
 
-            if (SAVE_VERSION.equals(version) || SAVE_VERSION_V3.equals(version)
-                    || SAVE_VERSION_V2.equals(version)) {
-                return loadCurrentSaveFormat(reader);
+            if (isKeyValueSaveVersion(version)) {
+                loaded = loadCurrentSaveFormat(reader, SAVE_VERSION.equals(version));
             } else if (SAVE_VERSION_V1.equals(version)) {
-                return loadLegacyV1SaveFormat(reader);
+                loaded = loadLegacyV1SaveFormat(reader);
             } else {
                 System.out.println("Save file version was not recognized.");
+                printAutomaticBackupHint(slot);
                 return false;
             }
+            if (loaded) {
+                new CampaignMilestones(player, sets).commit();
+                int balanceBeforeCredit = player.getPC();
+                List<CampaignObjective> credited = creditPlaceholderRewards();
+                if (!credited.isEmpty() && !autosaveCampaign()) {
+                    player.setPC(balanceBeforeCredit);
+                    for (CampaignObjective objective : credited) player.getObjectiveProgress().undoRewardClaim(objective, true);
+                }
+                discardPackReveal();
+                unsettledResult = null;
+                writeActiveSaveSlot(slot);
+            }
+            return loaded;
         } catch (IOException e) {
             System.out.println("Could not load campaign from Save Slot " + slot
                     + " (" + saveFile.getPath() + ").");
+            printAutomaticBackupHint(slot);
             return false;
         } catch (IllegalArgumentException e) {
             System.out.println("Save file could not be loaded: " + e.getMessage());
+            printAutomaticBackupHint(slot);
             return false;
         } finally {
-            try {
-                if (reader != null) {
-                    reader.close();
-                }
-            } catch (IOException e) {
-                System.out.println("Could not close save file cleanly.");
+            if (!loaded) {
+                activeSaveSlot = previousSlot;
+                player = previousPlayer;
+                starterIntroduction = previousIntro;
+                tournamentRun = previousRun;
+                tournamentReview = previousReview;
+                pendingPlayableMatchConfig = previousPending;
+                pendingPlayableMatchStartedAtMillis = previousStarted;
+                playTimeSessionAnchorMillis = previousAnchor;
             }
         }
     }
 
-    private boolean loadCurrentSaveFormat(BufferedReader reader) throws IOException {
+    private void printAutomaticBackupHint(int slot) {
+        if (hasAutomaticBackup(slot)) {
+            System.out.println("An automatic backup is available at "
+                    + getAutomaticBackupFile(slot).getPath() + ".");
+        }
+    }
+
+    private boolean loadCurrentSaveFormat(BufferedReader reader, boolean hasSetInventory) throws IOException {
+        CampaignMatchHistory history = new CampaignMatchHistory();
         Map<String, String> fields = new HashMap<String, String>();
         String line = reader.readLine();
         while (line != null) {
+            if (line.startsWith(CampaignMatchHistory.PREFIX)) {
+                history.readLine(line);
+                line = reader.readLine();
+                continue;
+            }
             int equalsIndex = line.indexOf('=');
             if (equalsIndex > 0) {
                 String key = line.substring(0, equalsIndex).trim().toUpperCase();
@@ -3086,6 +4244,9 @@ public class CampaignMode implements Runnable {
         int savedWins = parseNonNegativeInt(fields.containsKey("WINS") ? fields.get("WINS") : "0", "WINS");
         int savedLosses = parseNonNegativeInt(fields.containsKey("LOSSES") ? fields.get("LOSSES") : "0", "LOSSES");
         String cardCsvRow = fields.containsKey("CARDS") ? fields.get("CARDS") : "";
+        String cardRecords = fields.containsKey("CARD_RECORDS")
+                ? fields.get("CARD_RECORDS")
+                : "";
         String activeDeckMode = fields.containsKey("ACTIVE_DECK_MODE")
                 ? fields.get("ACTIVE_DECK_MODE")
                 : CampaignPlayer.ACTIVE_DECK_MODE_AUTO;
@@ -3101,21 +4262,42 @@ public class CampaignMode implements Runnable {
                 ? fields.get("LEAGUE_RECORDS")
                 : "";
 
+        Map<String, Integer> duplicates = hasSetInventory
+                ? CampaignPlayer.decodeCounts(getRequiredSaveField(fields, "DUPLICATE_COUNTS"))
+                : Collections.emptyMap();
+        Map<String, Integer> completions = hasSetInventory
+                ? CampaignPlayer.decodeCounts(getRequiredSaveField(fields, "SET_COMPLETIONS"))
+                : Collections.emptyMap();
+        CampaignObjectiveProgress objectives = CampaignObjectiveProgress.fromSaveString(
+                fields.get(CampaignObjectiveProgress.SAVE_FIELD));
         boolean loaded = applyLoadedCampaign(
-                savedName, savedPC, savedWins, savedLosses, cardCsvRow,
+                savedName, savedPC, savedWins, savedLosses, cardCsvRow, cardRecords,
                 activeDeckMode, activeDeckCsvRow, savedPlayTimeMillis, tournamentRecords,
                 activeLeagueSeason, leagueRecords, false
         );
         if (loaded) {
-            applyAbandonedPendingPlayableMatchIfNeeded(fields);
+            history.loadBaseline(fields.get(CampaignMatchHistory.BASELINE_FIELD));
+            player.matchHistory = history;
+            starterIntroduction = StarterIntroduction.decode(fields.get("STARTER_INTRO"), player);
+            player.loadSetInventory(duplicates, completions);
+            player.getObjectiveProgress().restore(objectives);
+            // Auto-Best saves can retain a previously saved custom lineup in this field.
+            if (CampaignPlayer.ACTIVE_DECK_MODE_AUTO.equalsIgnoreCase(activeDeckMode)
+                    && activeDeckCsvRow.split(",", -1).length == 10
+                    && loadOwnedCardsFromCsvRow(player, activeDeckCsvRow).size() == 10) {
+                player.getObjectiveProgress().advance(CampaignObjective.FILL_THE_TICKET);
+            }
+            tournamentRun = loadTournamentRun(fields);
+            tournamentReview = loadTournamentReview(fields);
+            return applyAbandonedPendingPlayableMatchIfNeeded(fields);
         }
         return loaded;
     }
 
-    private void applyAbandonedPendingPlayableMatchIfNeeded(Map<String, String> fields) {
+    private boolean applyAbandonedPendingPlayableMatchIfNeeded(Map<String, String> fields) {
         if (fields == null || !parseSaveBoolean(fields.get("PENDING_PLAYABLE_MATCH"))) {
             clearPendingPlayableMatchInMemory();
-            return;
+            return true;
         }
 
         String matchTitle = cleanSaveField(fields.get("PENDING_MATCH_TITLE"), "Playable Campaign Match");
@@ -3127,13 +4309,25 @@ public class CampaignMode implements Runnable {
 
         System.out.println();
         System.out.println("Previous playable match was abandoned: " + matchTitle + ".");
-        System.out.println("It has been counted as a forfeit loss with no reward.");
 
+        CampaignLeagueSeason activeSeason = getActiveLeagueSeason();
+        String seasonKey = CampaignMatchConfig.MATCH_TYPE_LEAGUE.equals(matchType) && activeSeason != null
+                ? activeSeason.getDivisionId() + "#" + (player.getLeagueRecord(activeSeason.getDivisionId()).getSeasonsPlayed() + 1)
+                : null;
+        player.matchHistory.interrupted(fields, seasonKey);
         player.recordMatch(false);
 
         if (CampaignMatchConfig.MATCH_TYPE_TOURNAMENT.equals(matchType)) {
             if (!tournamentId.trim().isEmpty()) {
                 player.recordTournamentRoundLoss(tournamentId, Math.max(1, roundNumber), true);
+            }
+            CampaignTournament event = getTournamentById(tournamentId);
+            if (event != null && roundNumber >= 1 && roundNumber <= 3
+                    && (tournamentRun == null || (tournamentRun.tournament.equals(event)
+                    && tournamentRun.round == roundNumber))) {
+                if (tournamentRun == null) tournamentReview = CampaignTournamentFinish.start(event, roundNumber);
+                tournamentReview = tournamentReview.record("", false, true, 0, false, 0, Collections.emptyList());
+                tournamentRun = null;
             }
             System.out.println("Tournament result: " + tournamentName
                     + (roundNumber > 0 ? " Round " + roundNumber : "")
@@ -3157,7 +4351,12 @@ public class CampaignMode implements Runnable {
 
         clearPendingPlayableMatchInMemory();
         printStatus();
-        autosaveCampaign();
+        if (!autosaveCampaign()) {
+            System.out.println("The forfeit could not be saved. Load the slot again to retry.");
+            return false;
+        }
+        System.out.println("The forfeit loss was saved with no reward.");
+        return true;
     }
 
     private boolean parseSaveBoolean(String text) {
@@ -3205,15 +4404,37 @@ public class CampaignMode implements Runnable {
         }
 
         int savedPC = parseNonNegativeInt(savedPCText, "PC");
-        return applyLoadedCampaign(
-                savedName, savedPC, 0, 0, cardCsvRow,
+        CampaignObjectiveProgress objectives = readLegacyObjectives(reader);
+        boolean loaded = applyLoadedCampaign(
+                savedName, savedPC, 0, 0, cardCsvRow, "",
                 CampaignPlayer.ACTIVE_DECK_MODE_AUTO, "", 0L, "", "", "", true
         );
+        if (loaded) {
+            player.getObjectiveProgress().restore(objectives);
+        }
+        return loaded;
+    }
+
+    // Classic play can record progress before this positional save is opened and upgraded.
+    private static CampaignObjectiveProgress readLegacyObjectives(BufferedReader reader) throws IOException {
+        String data = null;
+        String line;
+        while ((line = reader.readLine()) != null) {
+            int equals = line.indexOf('=');
+            if (equals > 0 && CampaignObjectiveProgress.SAVE_FIELD.equalsIgnoreCase(line.substring(0, equals).trim())) {
+                if (data != null) {
+                    throw new IllegalArgumentException("repeated objective progress field");
+                }
+                data = line.substring(equals + 1);
+            }
+        }
+        return CampaignObjectiveProgress.fromSaveString(data);
     }
 
     private boolean applyLoadedCampaign(
             String savedName, int savedPC, int savedWins, int savedLosses,
-            String cardCsvRow, String activeDeckMode, String activeDeckCsvRow,
+            String cardCsvRow, String cardRecordsSaveString,
+            String activeDeckMode, String activeDeckCsvRow,
             long savedPlayTimeMillis, String tournamentRecordsSaveString,
             String activeLeagueSeasonSaveString, String leagueRecordsSaveString, boolean legacySave
     ) {
@@ -3226,8 +4447,13 @@ public class CampaignMode implements Runnable {
         loadedPlayer.loadActiveLeagueSeasonFromSaveString(activeLeagueSeasonSaveString);
 
         int loadedCards = loadCardsFromCsvRow(loadedPlayer, cardCsvRow);
+        loadedPlayer.loadCardRecordsFromSaveString(cardRecordsSaveString);
         applyLoadedActiveDeck(loadedPlayer, activeDeckMode, activeDeckCsvRow);
         player = loadedPlayer;
+        starterIntroduction = null;
+        tournamentRun = null;
+        tournamentReview = null;
+        clearPendingPlayableMatchInMemory();
         restartPlayTimeSessionClock();
 
         if (legacySave) {
@@ -3274,9 +4500,8 @@ public class CampaignMode implements Runnable {
         String[] cardNames = cardCsvRow.split(",");
         for (String cardName : cardNames) {
             String cleanName = cardName == null ? "" : cardName.trim();
-            President president = findPresidentByName(cleanName);
-            if (president != null && loadedPlayer.ownsPresident(president)
-                    && !containsPresident(cards, president)) {
+            President president = loadedPlayer.findOwnedPresident(cleanName);
+            if (president != null && !containsPresident(cards, president)) {
                 cards.add(president);
             }
         }
@@ -3319,64 +4544,33 @@ public class CampaignMode implements Runnable {
             return 0;
         }
 
-        int loadedCards = 0;
-        String[] cardNames = cardCsvRow.split(",");
-        for (String cardName : cardNames) {
-            President president = findPresidentByName(cardName.trim());
-            if (president != null && loadedPlayer.addPresident(president)) {
-                loadedCards++;
-            } else if (president == null && !cardName.trim().isEmpty()) {
-                System.out.println("Warning: save file card not found: " + cardName.trim());
-            }
-        }
-        return loadedCards;
-    }
-
-    private President findPresidentByName(String presidentName) {
-        if (presidentName == null) {
-            return null;
-        }
-
+        Map<String, President> catalogByName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (President president : allPresidents) {
-            if (president != null && presidentName.equalsIgnoreCase(president.getName())) {
-                return president;
+            if (president != null && president.getName() != null) {
+                catalogByName.putIfAbsent(president.getName(), president);
             }
         }
-        return null;
+
+        List<President> cards = new ArrayList<>();
+        for (String cardName : cardCsvRow.split(",")) {
+            String name = cardName.trim();
+            President president = catalogByName.get(name);
+            if (president != null) {
+                cards.add(president);
+            } else if (!name.isEmpty()) {
+                System.out.println("Warning: save file card not found: " + name);
+            }
+        }
+        return loadedPlayer.addPresidents(cards);
     }
 
     private boolean saveFileExists() {
         return saveSlotExists(activeSaveSlot);
     }
 
-    /**
-     * Duplicate cards auto-sell for 25% of their card PC value in normal store
-     * packs. Tournament reward packs can pass a higher duplicate sale percent.
-     */
-    private int getDuplicateSaleValue(President president) {
-        return getDuplicateSaleValue(president, DUPLICATE_SALE_PERCENT);
-    }
-
-    private int getDuplicateSaleValue(President president, double duplicateSalePercent) {
-        if (president == null) {
-            return 0;
-        }
-
-        double cleanSalePercent = Math.max(0.0, duplicateSalePercent);
-        int rawValue = (int) Math.max(0, president.getValue() * cleanSalePercent);
-        if (rawValue == 0) {
-            return 0;
-        }
-
-        // Keep tiny duplicate refunds from displaying as 0 PC after rounding.
-        return Math.max(1000, roundToNearest(rawValue, 1000));
-    }
 
     private int roundToNearest(int value, int nearest) {
-        if (nearest <= 0) {
-            return value;
-        }
-        return (int) Math.round(value / (double) nearest) * nearest;
+        return CampaignEconomy.roundToNearest(value, nearest);
     }
 
     public static String formatPC(int amount) {
@@ -3385,6 +4579,30 @@ public class CampaignMode implements Runnable {
 
     public CampaignPlayer getPlayer() {
         return player;
+    }
+
+    public CampaignCardRecord getCardRecord(President president) {
+        return player == null ? null : player.getCardRecord(president);
+    }
+
+    public CampaignCardRecord getCardRecord(String presidentName) {
+        return player == null ? null : player.getCardRecord(presidentName);
+    }
+
+    public boolean isCardFavorite(President president) {
+        return player != null && player.isCardFavorite(president);
+    }
+
+    public boolean isCardFavorite(String presidentName) {
+        return player != null && player.isCardFavorite(presidentName);
+    }
+
+    public boolean setCardFavorite(President president, boolean favorite) {
+        return player != null && player.setCardFavorite(president, favorite);
+    }
+
+    public boolean setCardFavorite(String presidentName, boolean favorite) {
+        return player != null && player.setCardFavorite(presidentName, favorite);
     }
 
     public void printStatus() {
@@ -3396,7 +4614,7 @@ public class CampaignMode implements Runnable {
 
         System.out.println("Status: " + player.getName()
                 + " | Political Capital: " + formatPC(player.getPC())
-                + " | Presidents owned: " + ownedPresidents
+                + " | Cards owned: " + ownedPresidents
                 + "/" + totalPresidents
                 + " (" + String.format("%.1f", completionPct) + "%)"
                 + " | Active Deck: " + player.getActiveDeckModeLabel() + " " + player.getActiveDeckSize()
@@ -3430,7 +4648,7 @@ public class CampaignMode implements Runnable {
             System.out.println("What would you like to do?");
             System.out.println("  1 - Play AI-Simulated Match");
             System.out.println("  2 - Buy/Open Packs");
-            System.out.println("  3 - Play Era Tournament");
+            System.out.println("  3 - Play Tournament");
             System.out.println("  4 - View Collection");
             System.out.println("  5 - View Active Deck");
             System.out.println("  6 - View Status");
@@ -3495,8 +4713,7 @@ public class CampaignMode implements Runnable {
                 } else if (input.equals("2")) {
                     if (confirmRestart(scanner)) {
                         player = new CampaignPlayer(askPlayerName(scanner), 0);
-                        startNewCampaign();
-                        return true;
+                        return startNewCampaign();
                     }
                 } else if (input.equals("0") || input.equalsIgnoreCase("q")
                         || input.equalsIgnoreCase("quit")) {
@@ -3508,8 +4725,7 @@ public class CampaignMode implements Runnable {
             } else {
                 if (input.equals("1")) {
                     player = new CampaignPlayer(askPlayerName(scanner), 0);
-                    startNewCampaign();
-                    return true;
+                    return startNewCampaign();
                 } else if (input.equals("0") || input.equalsIgnoreCase("q")
                         || input.equalsIgnoreCase("quit")) {
                     return false;
@@ -3569,7 +4785,18 @@ public class CampaignMode implements Runnable {
         boolean inTournamentMenu = true;
 
         while (inTournamentMenu) {
-            CampaignTournament tournament = chooseTournamentFromMenu(scanner, "Choose an era tournament:");
+            if (hasUnsettledTournamentRound()) {
+                System.out.println("Retrying the completed tournament round.");
+                retryUnsettledTournamentRound();
+                if (hasUnsettledTournamentRound()) {
+                    return;
+                }
+            }
+            List<CampaignTournament> choices = tournamentRun == null ? getActiveCampaignTournaments()
+                    : Collections.singletonList(tournamentRun.tournament);
+            String prompt = tournamentRun == null ? "Choose a tournament in the current rotation:"
+                    : "Continue your tournament in Round " + tournamentRun.round + ":";
+            CampaignTournament tournament = chooseTournamentFromMenu(scanner, prompt, choices);
             if (tournament == null) {
                 inTournamentMenu = false;
             } else {
@@ -3579,12 +4806,16 @@ public class CampaignMode implements Runnable {
     }
 
     private CampaignTournament chooseTournamentFromMenu(Scanner scanner, String header) {
+        return chooseTournamentFromMenu(scanner, header, eraTournaments);
+    }
+
+    private CampaignTournament chooseTournamentFromMenu(Scanner scanner, String header, List<CampaignTournament> choices) {
         while (true) {
             System.out.println();
             System.out.println(header);
 
-            for (int i = 0; i < eraTournaments.size(); i++) {
-                CampaignTournament tournament = eraTournaments.get(i);
+            for (int i = 0; i < choices.size(); i++) {
+                CampaignTournament tournament = choices.get(i);
                 System.out.println("  " + (i + 1) + " - "
                         + tournament.getTournamentName() + " ("
                         + tournament.getScopeName() + ") | "
@@ -3600,8 +4831,8 @@ public class CampaignMode implements Runnable {
 
             try {
                 int choice = Integer.parseInt(input);
-                if (choice >= 1 && choice <= eraTournaments.size()) {
-                    return eraTournaments.get(choice - 1);
+                if (choice >= 1 && choice <= choices.size()) {
+                    return choices.get(choice - 1);
                 }
             } catch (NumberFormatException e) {
                 // Fall through to invalid-option message.
@@ -3617,17 +4848,17 @@ public class CampaignMode implements Runnable {
         while (inPackMenu) {
             System.out.println();
             System.out.println("Choose a pack:");
-            System.out.println("  1 - Campaign Trail Pack (1 President, rating 0.0-10.0, cost "
+            System.out.println("  1 - Campaign Trail Pack (1 card, rating 0.0-10.0, cost "
                     + formatPC(campaignTrailPack.getCost()) + ")");
-            System.out.println("  2 - Filler Pack (5 Presidents, rating 0.0-3.0, cost "
+            System.out.println("  2 - Filler Pack (5 cards, rating 0.0-3.0, cost "
                     + formatPC(fillerPack.getCost()) + ")");
-            System.out.println("  3 - Star Pack (1 President, rating 3.5-10.0, cost "
+            System.out.println("  3 - Star Pack (1 card, rating 3.5-10.0, cost "
                     + formatPC(starPack.getCost()) + ")");
-            System.out.println("  4 - Standard Pack (5 Presidents, rating 2.0-10.0, cost "
+            System.out.println("  4 - Standard Pack (5 cards, rating 2.0-10.0, cost "
                     + formatPC(standardPack.getCost()) + ")");
-            System.out.println("  5 - Elite Pack (3 Presidents, rating 4.0-10.0, cost "
+            System.out.println("  5 - Elite Pack (3 cards, rating 4.0-10.0, cost "
                     + formatPC(elitePack.getCost()) + ")");
-            System.out.println("  6 - Era Prospect Pack (5 same-era Presidents, rating 0.0-4.0, cost "
+            System.out.println("  6 - Era Prospect Pack (5 same-era cards, rating 0.0-4.0, cost "
                     + formatPC(ERA_PROSPECT_PACK_COST) + ")");
             System.out.println("  0 - Back");
             System.out.print("> ");

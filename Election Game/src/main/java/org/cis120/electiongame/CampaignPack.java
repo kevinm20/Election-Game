@@ -1,78 +1,56 @@
 package org.cis120.electiongame;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.List;
 
 public class CampaignPack {
-	private List<President> presidents;
-	private int cost;
-	private int count;
-	private double minRate;
-	private double maxRate;
-	private List<String> tags;
-	// Find some way to make weighted odds
+    private final List<President> presidents = new ArrayList<President>();
+    private final int cost;
+    private final int count;
 
-	public CampaignPack(int count, int cost, double minRate, double maxRate, List<President> pres, List<String> tags) {
-		// Setup the variables of the pack
-		this.cost = cost;
-		this.count = count;
-		this.minRate = minRate;
-		this.maxRate = maxRate;
-		this.tags = new ArrayList<String>();
-		if (tags != null) {
-			this.tags.addAll(tags);
-		} else {
-			this.tags = null;
-		}
-		this.presidents = new ArrayList<President>();
-		this.presidents.addAll(pres);
-		
-		
-		// Filter out presidents by min and max rating and tags. Iterate through and
-		// remove if necessary.
-		Iterator<President> it = presidents.iterator();
-		while (it.hasNext()) {
-			President curr = it.next();
+    public CampaignPack(int count, int cost, double minRate, double maxRate,
+            List<President> candidates, List<String> tags) {
+        this.cost = cost;
+        this.count = count;
+        for (President card : candidates) {
+            double rating = card.getWeightedAve();
+            if (rating < minRate || rating > maxRate) {
+                continue;
+            }
+            // A null filter is unrestricted. An empty filter matches no tags.
+            if (tags == null || !Collections.disjoint(tags, Arrays.asList(card.getTags()))) {
+                presidents.add(card);
+            }
+        }
+    }
 
-			// Filter for tags. If tags is null then any tag applies and just filter by
-			// rating.
-			boolean valid = false;
-			if (tags != null) {
-				for (String customTag : tags) {
-					for (String presTag : curr.getTags()) {
-						if (customTag.equals(presTag)) {
-							valid = true;
-						}
-					}
-				}
-			} else {
-				valid = true;
-			}
+    int cardCount() { return count; }
 
-			// Filter by weighted average.
-			if (curr.getWeightedAve() < minRate || curr.getWeightedAve() > maxRate) {
-				valid = false;
-			}
-			if (!valid) {
-				it.remove();
-			}
-		}
-	}
+    List<President> eligibleCards() {
+        return Collections.unmodifiableList(presidents);
+    }
 
-	public List<President> pull() {
-		Collections.shuffle(presidents);
-		List<President> pulled = new ArrayList<President>();
-		int pullCount = Math.min(count, presidents.size());
+    boolean hasEligibleCards() {
+        return !presidents.isEmpty() && count > 0;
+    }
 
-		for (int i = 0; i < pullCount; i++) {
-		    pulled.add(presidents.get(i));
-		}
-		return pulled;
-	}
+    List<President> pullNewFor(CampaignPlayer player) {
+        List<President> available = new ArrayList<>(presidents);
+        available.removeIf(player::ownsPresident);
+        Collections.shuffle(available);
+        if (available.size() < count) return Collections.emptyList();
+        return new ArrayList<>(available.subList(0, count));
+    }
 
-	public int getCost() {
-		return cost;
-	}
+    public List<President> pull() {
+        Collections.shuffle(presidents);
+        int pullCount = Math.max(0, Math.min(count, presidents.size()));
+        return new ArrayList<President>(presidents.subList(0, pullCount));
+    }
+
+    public int getCost() {
+        return cost;
+    }
 }

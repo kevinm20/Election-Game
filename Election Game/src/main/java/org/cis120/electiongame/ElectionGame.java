@@ -5,6 +5,11 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /*
  * This is the model of my game
@@ -43,6 +48,20 @@ public class ElectionGame {
     // playable match is using this ElectionGame instance.
     private boolean campaignMatchMode = false;
     private CampaignMatchConfig campaignMatchConfig = null;
+    private final List<ObjectiveRound> objectiveRounds = new ArrayList<>(5);
+    private List<President> objectiveStartingDeck = Collections.emptyList();
+    private String objectiveMatchId;
+    private Supplier<Consumer<ObjectiveMatch>> classicObjectiveRecorder;
+    private Consumer<ObjectiveMatch> currentClassicRecorder;
+    private Consumer<ObjectiveMatch> liveRoundRecorder;
+
+    void setLiveRoundRecorder(Consumer<ObjectiveMatch> recorder) {
+        liveRoundRecorder = recorder;
+    }
+
+    // v15.5: compact per-card aggregates for the current playable Campaign match.
+    private final Map<String, CampaignMatchResult.CardUsageBuilder> campaignPlayerCardUsage =
+            new LinkedHashMap<String, CampaignMatchResult.CardUsageBuilder>();
     
     public int p1score = 0;
     public int p2score = 0;
@@ -61,6 +80,7 @@ public class ElectionGame {
     public int hintIndex = 1;
     
     public String getHint() {
+        if (campaignMatchMode) return "";
     	switch (hintIndex) {
 		case 1:
 			hint += "Hint 1: One attribute is " + current.getAttrOne().toUpperCase() + ".";
@@ -199,82 +219,30 @@ public class ElectionGame {
         return player1.getPolicies();
     }
 
-    /**
-     * reset (re-)sets the game state to start a new game.
-     */
     public void reset() {
-    	campaignMatchMode = false;
-    	campaignMatchConfig = null;
-    	hint = "";
-    	hintIndex = 1;
-    	
-        player1play = null;
-        player2play = null;
-
-        pinnedPolicies1.clear();
-        pinnedPolicies2.clear();
-
-        pinnedPolicies1.add(null);
-        pinnedPolicies1.add(null);
-        pinnedPolicies2.add(null);
-        pinnedPolicies2.add(null);
-
-        presidentDeck.clear();
-        singlePresidentDeck.clear();
-        player1PresidentDeck.clear();
-        player2PresidentDeck.clear();
-        electionDeck.clear();
-        policyDeck.clear();
-
+        clearQuickPlayState();
         presidentDeck.fillPres(CardData.getPresidents());
-        if(statTesting) {
-        	singlePresidentDeck.fillPres(CardData.getOnePresident());
-        }
-        electionDeck.fillElec(CardData.getElections());
-        policyDeck.fillPol(CardData.getPolicies());
-
-        presidentDeck.shuffle();
-        electionDeck.shuffle();
-        policyDeck.shuffle();
-
-        player1.reset();
-        player2.reset();
-      
-        if(!statTesting) {
-        player1.drawInit(presidentDeck, policyDeck, 5);
-        } else {
-        	player1.drawInit(singlePresidentDeck, policyDeck, 5);
-        }
-        player2.drawInit(presidentDeck, policyDeck, 5);
-
-        current = (Election) electionDeck.draw();
-
-        message = "Starting.";
-
-        activePlayer = player1;
-        turn = true;
+        dealQuickPlay(5);
     }
-    
-    
-    /**
-     * This is the correct method to use
-     */
+
     public void reset(String preset, String[] tags, double minRate, int presCount) {
-    	campaignMatchMode = false;
-    	campaignMatchConfig = null;
-    	hint = "";
-    	hintIndex = 1;
-    	
+        clearQuickPlayState();
+        presidentDeck.fillPres(CardData.getPresidents(preset, tags, minRate));
+        dealQuickPlay(presCount);
+        deckPreset = preset;
+    }
+
+    private void clearQuickPlayState() {
+        campaignMatchMode = false;
+        campaignMatchConfig = null;
+        clearCampaignCardUsageTracking();
+        hint = "";
+        hintIndex = 1;
+
         player1play = null;
         player2play = null;
-
-        pinnedPolicies1.clear();
-        pinnedPolicies2.clear();
-
-        pinnedPolicies1.add(null);
-        pinnedPolicies1.add(null);
-        pinnedPolicies2.add(null);
-        pinnedPolicies2.add(null);
+        nullifyUser();
+        nullifyAI();
 
         presidentDeck.clear();
         singlePresidentDeck.clear();
@@ -282,14 +250,11 @@ public class ElectionGame {
         player2PresidentDeck.clear();
         electionDeck.clear();
         policyDeck.clear();
+    }
 
-        presidentDeck.fillPres(
-                CardData.getPresidents(
-                        preset, tags, minRate
-                )
-        );
-        if(statTesting) {
-        	singlePresidentDeck.fillPres(CardData.getOnePresident());
+    private void dealQuickPlay(int presCount) {
+        if (statTesting) {
+            singlePresidentDeck.fillPres(CardData.getOnePresident());
         }
         electionDeck.fillElec(CardData.getElections());
         policyDeck.fillPol(CardData.getPolicies());
@@ -300,19 +265,15 @@ public class ElectionGame {
 
         player1.reset();
         player2.reset();
-
-        if(!statTesting) {
-            player1.drawInit(presidentDeck, policyDeck, presCount);
-            } else {
-            	player1.drawInit(singlePresidentDeck, policyDeck, presCount);
-            }
+        player1.drawInit(statTesting ? singlePresidentDeck : presidentDeck, policyDeck, presCount);
         player2.drawInit(presidentDeck, policyDeck, presCount);
-
+        if (classicObjectiveRecorder != null) {
+            // Classic draws from a shared pile. Only the opening hand belongs to this player.
+            objectiveStartingDeck = new ArrayList<>(player1.getHand());
+        }
         current = (Election) electionDeck.draw();
-        
-        deckPreset = preset;
-        message = "Starting.";
 
+        message = "Starting.";
         activePlayer = player1;
         turn = true;
     }
@@ -350,6 +311,10 @@ public class ElectionGame {
         namePlayer(config.getPlayerName());
         namePlayer2(config.getCpuName());
         setAIDifficulty(config.getDifficulty());
+        // Adjacent leagues can share a difficulty label but use different election-reading odds.
+        if (config.getLeagueCpuAccuracy() != null) {
+            player2.setDifficulty(config.getLeagueCpuAccuracy());
+        }
 
         message = "Starting " + config.getMatchTitle() + ".";
     }
@@ -373,6 +338,7 @@ public class ElectionGame {
             int presCount, CampaignMatchConfig config
     ) {
         validateCustomPresidentDecks(player1Presidents, player2Presidents, presCount);
+        clearCampaignCardUsageTracking();
 
         hint = "";
         hintIndex = 1;
@@ -416,6 +382,9 @@ public class ElectionGame {
 
         player1.drawInit(player1PresidentDeck, policyDeck, presCount);
         player2.drawInit(player2PresidentDeck, policyDeck, presCount);
+        if (config != null || classicObjectiveRecorder != null) {
+            objectiveStartingDeck = new ArrayList<>(player1Presidents);
+        }
 
         current = (Election) electionDeck.draw();
 
@@ -525,24 +494,113 @@ public class ElectionGame {
         int playerRoundsWon = player1.getWins();
         int cpuRoundsWon = player2.getWins();
 
-        if (resigned) {
-            return CampaignMatchResult.resigned(
-                    campaignMatchConfig,
-                    playerRoundsWon,
-                    cpuRoundsWon,
-                    finalScore(false)
-            );
+        List<CampaignMatchResult.CardUsageSummary> usageSummaries =
+                buildCampaignCardUsageSummaries();
+
+        boolean playerWon = !resigned && checkWinner() == 1;
+        return CampaignMatchResult.builder(campaignMatchConfig)
+                .resultType(resigned ? CampaignMatchResult.RESULT_RESIGNED : CampaignMatchResult.RESULT_COMPLETED)
+                .playerWon(playerWon)
+                .resigned(resigned)
+                .playerRoundsWon(playerRoundsWon)
+                .cpuRoundsWon(cpuRoundsWon)
+                .finalScoreText(finalScore(playerWon))
+                .message(resigned ? "Campaign match resigned." : playerWon ? "Campaign match won." : "Campaign match lost.")
+                .cardUsageSummaries(usageSummaries)
+                .objectiveMatch(snapshotObjectives(!resigned && checkWinner() != 0))
+                .build();
+    }
+
+    private void clearCampaignCardUsageTracking() {
+        finishClassicObjectives();
+        objectiveRounds.clear();
+        objectiveStartingDeck = Collections.emptyList();
+        objectiveMatchId = null;
+        campaignPlayerCardUsage.clear();
+    }
+
+    /** Bind a classic battle to its campaign slot on its first resolved round. */
+    void setClassicObjectiveRecorder(Supplier<Consumer<ObjectiveMatch>> recorder) {
+        classicObjectiveRecorder = recorder;
+        if (!campaignMatchMode && objectiveRounds.isEmpty()) {
+            objectiveStartingDeck = new ArrayList<>(player1.getHand());
+        }
+    }
+
+    void finishClassicObjectives() {
+        if (currentClassicRecorder != null) {
+            Consumer<ObjectiveMatch> recorder = currentClassicRecorder;
+            currentClassicRecorder = null;
+            recorder.accept(snapshotObjectives());
+        }
+    }
+
+    ObjectiveMatch snapshotObjectives() {
+        return snapshotObjectives(checkWinner() != 0);
+    }
+
+    private ObjectiveMatch snapshotObjectives(boolean completed) {
+        return objectiveRounds.isEmpty() ? null
+                : new ObjectiveMatch(objectiveMatchId, objectiveStartingDeck, objectiveRounds, completed);
+    }
+
+    private void recordCampaignPlayerCardUsage(
+            President president, ArrayList<Policy> policies, boolean roundWon,
+            int roundScore, int electionYear
+    ) {
+        if (!campaignMatchMode || campaignMatchConfig == null
+                || !campaignMatchConfig.isPlayableExecutionMode()
+                || president == null || president.getName() == null) {
+            return;
         }
 
-        int winnerId = checkWinner();
-        boolean playerWon = winnerId == 1;
-        return CampaignMatchResult.completed(
-                campaignMatchConfig,
-                playerWon,
-                playerRoundsWon,
-                cpuRoundsWon,
-                finalScore(playerWon)
+        String key = PresidentNameKey.normalize(president.getName());
+        CampaignMatchResult.CardUsageBuilder builder = campaignPlayerCardUsage.get(key);
+        if (builder == null) {
+            builder = CampaignMatchResult.CardUsageSummary.builder(president.getName());
+            campaignPlayerCardUsage.put(key, builder);
+        }
+
+        Policy firstPolicy = policies == null || policies.size() < 1 ? null : policies.get(0);
+        Policy secondPolicy = policies == null || policies.size() < 2 ? null : policies.get(1);
+        boolean marqueePlayed = president.isMarquee(firstPolicy) || president.isMarquee(secondPolicy);
+
+        builder.recordPlay(
+                roundWon,
+                marqueePlayed,
+                roundScore,
+                electionYear,
+                firstPolicy == null ? "" : firstPolicy.getName(),
+                secondPolicy == null ? "" : secondPolicy.getName()
         );
+    }
+
+    private List<CampaignMatchResult.CardUsageSummary> buildCampaignCardUsageSummaries() {
+        ArrayList<CampaignMatchResult.CardUsageSummary> summaries =
+                new ArrayList<CampaignMatchResult.CardUsageSummary>();
+        for (CampaignMatchResult.CardUsageBuilder builder : campaignPlayerCardUsage.values()) {
+            if (builder == null) {
+                continue;
+            }
+            CampaignMatchResult.CardUsageSummary summary = builder.build();
+            if (summary.getTimesPlayed() > 0) {
+                summaries.add(summary);
+            }
+        }
+        return summaries;
+    }
+
+    /**
+     * Keeps the temporary usage map independent from CampaignPlayer's persistent
+     * record implementation while using the same canonical name identity rule.
+     */
+    private static final class PresidentNameKey {
+        private PresidentNameKey() {
+        }
+
+        private static String normalize(String name) {
+            return name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
+        }
     }
 
     // This is the exact same as reset, except it doesn't shuffle, so I can use this
@@ -550,6 +608,7 @@ public class ElectionGame {
     public void riggedReset() {
         campaignMatchMode = false;
         campaignMatchConfig = null;
+        clearCampaignCardUsageTracking();
 
         player1play = null;
         player2play = null;
@@ -578,6 +637,9 @@ public class ElectionGame {
 
         player1.drawInit(presidentDeck, policyDeck, 5);
         player2.drawInit(presidentDeck, policyDeck, 5);
+        if (classicObjectiveRecorder != null) {
+            objectiveStartingDeck = new ArrayList<>(player1.getHand());
+        }
 
         current = (Election) electionDeck.draw();
 
@@ -779,50 +841,40 @@ public class ElectionGame {
         hint = "";
         hintIndex = 1;
         
-        p1score += current.getScore(c1, p1.get(0), p1.get(1));
-        p2score += current.getScore(c2, p2.get(0), p2.get(1));
+        int playerRoundScore = current.getScore(c1, p1.get(0), p1.get(1));
+        int cpuRoundScore = current.getScore(c2, p2.get(0), p2.get(1));
+        p1score += playerRoundScore;
+        p2score += cpuRoundScore;
         
-		double p1pct = (double)(Math.round(((float) (current.getScore(c1, p1.get(0), p1.get(1))) * 100.0)
-				/ (current.getScore(c2, p2.get(0), p2.get(1)) + current.getScore(c1, p1.get(0), p1.get(1)))*100))/100.0;
-		double p2pct = 100 - p1pct;
-		rounds++;     
-        
-		winner = current.getWinner(c1, p1.get(0), p1.get(1), c2, p2.get(0), p2.get(1));
-		lastwinner = winner;
-		if (winner) {
-			message = player1.getName() + "'s " + c1.toString() + " beat " + player2.getName() + "'s " + c2.toString()
-					+ "! \n\n" + player1.getName() + " played the policies " + p1.get(0).toString() + " and " + p1.get(1)
-					+ " while " + player2.getName() + " played " + p2.get(0) + " and " + p2.get(1) + "."
-					+ "\nRound score: " + current.getScore(c1, p1.get(0), p1.get(1)) + " to "
-					+ current.getScore(c2, p2.get(0), p2.get(1)) + "\n\nKey Attributes were: "
-					+ current.getAttrOne().toUpperCase() + ", " + current.getAttrTwo().toUpperCase() + "."
-					+ "\nKey Issues were: " + current.getMain() + " (Main), " + current.getSide1() + ", and "
-					+ current.getSide2() + ".";
-			player1.winRound();
-		} else {
-			message = player2.getName() + "'s " + c2.toString() + " beat " + player1.getName() + "'s " + c1.toString()
-					+ "! \n\n" + player2.getName() + " played the policies " + p2.get(0).toString() + " and " + p2.get(1)
-					+ " while " + player1.getName() + " played " + p1.get(0) + " and " + p1.get(1) + "."
-					+ "\nRound score: " + current.getScore(c2, p2.get(0), p2.get(1)) + " to "
-					+ current.getScore(c1, p1.get(0), p1.get(1)) + "\n\nKey Attributes were: "
-					+ current.getAttrOne().toUpperCase() + ", " + current.getAttrTwo().toUpperCase() + "."
-					+ "\nKey Issues were: " + current.getMain() + " (Main), " + current.getSide1() + ", and "
-					+ current.getSide2() + ".";
-			;
+        rounds++;
+        winner = current.firstPlayerWins(c1, playerRoundScore, c2, cpuRoundScore);
+        lastwinner = winner;
+        recordCampaignPlayerCardUsage(c1, p1, winner, playerRoundScore, current.getYear());
+        if ((campaignMatchMode || classicObjectiveRecorder != null) && checkWinner() == 0) {
+            if (objectiveRounds.isEmpty()) {
+                objectiveMatchId = UUID.randomUUID().toString();
+                if (!campaignMatchMode) {
+                    currentClassicRecorder = classicObjectiveRecorder.get();
+                }
+            }
+            objectiveRounds.add(new ObjectiveRound(c1, p1.get(0), p1.get(1), c2, p2.get(0), p2.get(1),
+                    current, winner, playerRoundScore, cpuRoundScore));
+        }
 
-			player2.winRound();
-		}
-		
-		/*
-		 * Final vote count code if I want to bring it back:
-		  "\nFinal vote count: "
-					+ c1.toString().replaceAll("Jr.", "").replaceAll("\\d", "").replaceAll("^.*?(\\w+)\\W*$", "$1")
-					+ " " + p1pct + "% to "
-					+ c2.toString().replaceAll("Jr.", "").replaceAll("\\d", "").replaceAll("^.*?(\\w+)\\W*$", "$1")
-					+ " " + p2pct + "%.";
-		 * 
-		 */
-        
+        if (winner) {
+            message = roundMessage(player1, c1, p1, playerRoundScore, player2, c2, p2, cpuRoundScore);
+            player1.winRound();
+        } else {
+            message = roundMessage(player2, c2, p2, cpuRoundScore, player1, c1, p1, playerRoundScore);
+            player2.winRound();
+        }
+        if (liveRoundRecorder != null && (campaignMatchMode || checkWinner() == 0)) {
+            liveRoundRecorder.accept(snapshotObjectives());
+        }
+        if (currentClassicRecorder != null && checkWinner() != 0) {
+            finishClassicObjectives();
+        }
+
 		/*
         if (winner&&c1.getName().equals("George W. Bush")&&c2.getName().equals("Al Gore")) {
             achievement = "ACHIEVEMENT: Win Florida (Defeat Al Gore with George W. Bush)";
@@ -958,6 +1010,19 @@ public class ElectionGame {
         */
     }
         
+    private String roundMessage(Player winningPlayer, President winningCard, List<Policy> winningPolicies,
+            int winningScore, Player losingPlayer, President losingCard, List<Policy> losingPolicies,
+            int losingScore) {
+        return winningPlayer.getName() + "'s " + winningCard + " beat " + losingPlayer.getName() + "'s "
+                + losingCard + "! \n\n" + winningPlayer.getName() + " played the policies "
+                + winningPolicies.get(0) + " and " + winningPolicies.get(1) + " while "
+                + losingPlayer.getName() + " played " + losingPolicies.get(0) + " and " + losingPolicies.get(1) + "."
+                + "\nRound score: " + winningScore + " to " + losingScore + "\n\nKey Attributes were: "
+                + current.getAttrOne().toUpperCase() + ", " + current.getAttrTwo().toUpperCase() + "."
+                + "\nKey Issues were: " + current.getMain() + " (Main), " + current.getSide1() + ", and "
+                + current.getSide2() + ".";
+    }
+
     // Make sure to always do this in playRound if testing in this file
     public void finishRound() {
 

@@ -1,6 +1,7 @@
 package org.cis120.electiongame;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
@@ -36,12 +37,14 @@ public class PresidentTest {
 
     @Test
     public void testGetURL() {
-        assertEquals("files/georgewashington.png", georgeWash.getImageURL());
+        assertEquals("files/georgewashington.PNG", georgeWash.getImageURL());
+        assertNotNull(President.class.getResource("/" + georgeWash.getImageURL()));
     }
 
     @Test
     public void testGetURLPeriods() {
-        assertEquals("files/franklindroosevelt.png", fdr.getImageURL());
+        assertEquals("files/franklindroosevelt.PNG", fdr.getImageURL());
+        assertNotNull(President.class.getResource("/" + fdr.getImageURL()));
     }
 
     @Test
@@ -78,6 +81,14 @@ public class PresidentTest {
     public void testGetAttributePair() {
         int res = georgeWash.getAttributePair("exp", "infl");
         assertEquals(13, res);
+    }
+
+    @Test
+    public void testZeroValuedAttributeIsValid() {
+        President rookie = new President("Rookie", "West", 0, 4, 0, 3, "", "");
+        assertEquals(4, rookie.getAttributePair("exp", "infl"));
+        assertEquals(0, rookie.getAttributePair("exp", "pol"));
+        assertEquals(3, rookie.checkScore("exp", "pol", "West"));
     }
 
     @Test

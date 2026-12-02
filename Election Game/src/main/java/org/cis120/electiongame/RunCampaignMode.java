@@ -1,23 +1,25 @@
 package org.cis120.electiongame;
 
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Cursor;
+import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
 import java.awt.FlowLayout;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
 import java.awt.Image;
+import java.awt.Insets;
 import java.awt.RenderingHints;
-import java.awt.Point;
 import java.awt.Toolkit;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.BufferedReader;
 import java.io.File;
@@ -25,27 +27,34 @@ import java.io.FileReader;
 import java.io.PrintStream;
 import java.net.URL;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import javax.swing.BorderFactory;
+import javax.swing.ButtonModel;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JDialog;
+import javax.swing.JComponent;
+import javax.swing.JLayer;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JCheckBox;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
-import javax.swing.JTextArea;
+import javax.swing.JTextPane;
+import javax.swing.JTextField;
+import javax.swing.JViewport;
+import javax.swing.KeyStroke;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -55,17 +64,33 @@ import javax.swing.border.EmptyBorder;
 /**
  * Swing UI for Campaign Mode.
  *
- * v13.3 polishes League Mode after the first playable UI pass:
- * league seasons now start only when Game 1 is actually launched, League records
- * are more trophy-like, and the Trophy Cabinet moves into the Collection hub as
- * a third roster tab beside Active Deck and Collection.
+ * v15.1 cleans up the Campaign Options flow and routes Campaign Mode through
+ * the shared GameAudioManager used by the main game shell. v15.2 adds safer
+ * save/backup handling, and restores an explicit confirmed Save & Quit action.
+ * v15.3 adds acquisition-history persistence in the backend. v15.4 adds
+ * persistent Favorites throughout the Collection: right-click actions, a
+ * Favorites filter/sort, and clear gold favorite treatment on card tiles.
+ * v15.5 adds the card-usage statistics backend. v15.6 displays those personal
+ * statistics and collection history directly in Collection card detail. v15.7
+ * adds owned-card stat sorting to both View All Cards and Full Filters. v15.8
+ * adds a Personal Card Hall of Fame tab with five save-specific card leaders.
+ * v15.9 performs the final v15 terminology and navigation cleanup pass.
+ * v15.10 replaces the new-campaign console recap with a guided starter-pack
+ * reveal sequence directly on the Campaign dashboard. v15.10.2 streamlines
+ * Collection card detail navigation, Favorites handling, and layout.
  */
 public class RunCampaignMode implements Runnable {
 
-    private static final String PREFIX = RunElectionGameCombined.prefix;
-    private static final Pattern NEW_CARD_PATTERN = Pattern.compile("^\\s*New card:\\s+(.+?)\\s+\\d+\\.\\d{2}\\s*$");
-    private static final Pattern DUPLICATE_CARD_PATTERN = Pattern.compile("^\\s*Duplicate:\\s+(.+?)\\s+auto-sold.*$");
+    private static final Comparator<President> PRESIDENT_RATING_ORDER = Comparator.nullsLast(
+            Comparator.comparingDouble(President::getAv).reversed()
+                    .thenComparing(Comparator.comparingDouble(President::getValue).reversed())
+                    .thenComparing(President::getName, String.CASE_INSENSITIVE_ORDER)
+    );
 
+    private static final String PREFIX = RunElectionGameCombined.prefix;
+    private static final String STATE_TRAIL_COVER = "state-campaign-trail-pack.png";
+    private static final String ERA_FAMILY_COVER = "era-prospect-pack.png";
+    private static final String TAG_FAMILY_COVER = "tag-prospect-pack.png";
     private static final String COLLECTION_ERA_ALL = "All Eras";
     private static final String COLLECTION_TAG_ALL = "All Tags";
     private static final String COLLECTION_PARTY_ALL = "All Parties";
@@ -78,8 +103,30 @@ public class RunCampaignMode implements Runnable {
     private static final String COLLECTION_SCOPE_FILTERS = "Full Filters";
     private static final String COLLECTION_SCOPE_PROGRESS = "Progress Dashboard";
     private static final String COLLECTION_OWNERSHIP_OWNED = "Owned";
+    private static final String COLLECTION_OWNERSHIP_FAVORITES = "Favorites";
+    private static final String COLLECTION_OWNERSHIP_DUPLICATES = "Extra copies";
     private static final String COLLECTION_OWNERSHIP_MISSING = "Missing";
     private static final String COLLECTION_OWNERSHIP_ALL = "All Cards";
+    private static final String COLLECTION_SORT_RATING = "Rating";
+    private static final String COLLECTION_SORT_ALPHABETICAL = "Alphabetical";
+
+    private static final String COLLECTION_STAT_SORT_NONE = "None";
+    private static final String COLLECTION_STAT_SORT_GAMES_USED = "Most Games Used";
+    private static final String COLLECTION_STAT_SORT_TIMES_PLAYED = "Most Times Played";
+    private static final String COLLECTION_STAT_SORT_TIMES_WON = "Most Times Won";
+    private static final String COLLECTION_STAT_SORT_WIN_PERCENTAGE = "Best Win % (Min. 5 Plays)";
+    private static final String COLLECTION_STAT_SORT_AVERAGE_SCORE = "Highest Avg. Score";
+    private static final String COLLECTION_STAT_SORT_MARQUEE_PLAYS = "Most Marquee Plays";
+    private static final String COLLECTION_STAT_SORT_TOURNAMENT_TITLES = "Most Tournament Titles";
+    private static final String COLLECTION_STAT_SORT_LEAGUE_GAMES = "Most League Games";
+    private static final String COLLECTION_STAT_SORT_RECENTLY_USED = "Recently Used";
+    private static final String COLLECTION_STAT_SORT_NEVER_USED = "Never Used";
+    private static final String COLLECTION_STAT_SORT_RECENTLY_ACQUIRED = "Recently Acquired";
+    private static final String COLLECTION_STAT_SORT_LONGEST_OWNED = "Longest Owned";
+    private static final String COLLECTION_STAT_SORT_SOURCE = "Acquisition Source";
+
+    private static final int COLLECTION_WIN_PERCENTAGE_MINIMUM_PLAYS = 5;
+
     private static final int TAG_TOURNAMENT_REQUIRED_CARDS = 10;
     private static final String PROGRESS_SORT_ELIGIBLE_CLOSE = "Eligible / Close";
     private static final String PROGRESS_SORT_CLOSEST_LOCKED = "Closest Locked";
@@ -92,22 +139,6 @@ public class RunCampaignMode implements Runnable {
     private static final String PROGRESS_TYPE_ERAS = "Eras Only";
     private static final String PROGRESS_TYPE_TAGS = "Tags Only";
 
-    private static final String TROPHY_TYPE_ALL = "All Trophies";
-    private static final String TROPHY_TYPE_TOURNAMENTS = "Eras + Tags";
-    private static final String TROPHY_TYPE_ERAS = "Eras Only";
-    private static final String TROPHY_TYPE_TAGS = "Tags Only";
-    private static final String TROPHY_TYPE_LEAGUES = "Leagues Only";
-    private static final String TROPHY_STATUS_ALL = "All";
-    private static final String TROPHY_STATUS_WON = "Won";
-    private static final String TROPHY_STATUS_ENTERED = "Entered";
-    private static final String TROPHY_STATUS_ELIGIBLE = "Eligible";
-    private static final String TROPHY_STATUS_LOCKED = "Locked";
-    private static final String TROPHY_SORT_DEFAULT = "Default";
-    private static final String TROPHY_SORT_TITLES = "Titles";
-    private static final String TROPHY_SORT_BEST_FINISH = "Best Finish";
-    private static final String TROPHY_SORT_ELIGIBLE = "Eligibility";
-    private static final String TROPHY_SORT_ATTEMPTS = "Attempts";
-    private static final String TROPHY_SORT_ALPHABETICAL = "Alphabetical";
 
     private JFrame frame;
     private JPanel rootPanel;
@@ -115,41 +146,54 @@ public class RunCampaignMode implements Runnable {
     private boolean ownsFrame = true;
     private CampaignNavigationHost navigationHost;
     private CampaignMode campaign;
+    private CampaignSetsPanel setsPanel;
+    private CampaignStorePanel.Art storeArt;
+    private final Map<CampaignSection, JButton> navigationButtons = new EnumMap<>(CampaignSection.class);
     private SoundtrackPlayer soundtrackPlayer;
 
     private int cardSize = 275;
 
-    private JLabel nameLabel;
-    private JLabel pcLabel;
-    private JLabel recordLabel;
-    private JLabel collectionLabel;
-    private JLabel activeDeckLabel;
-    private JLabel deckStrengthLabel;
+    private CampaignBulletin bulletin;
+    private JPanel careerHost;
+    private JLayer<JPanel> dashboardLayer;
+    private CampaignCareerView careerView;
     private Timer playTimeUiTimer;
 
     private JPanel displayPanel;
     private JLabel displayTitleLabel;
     private JScrollPane displayScrollPane;
+    private CampaignCollectionSpine collectionSpine;
+    private CampaignDeckEditor deckEditor;
     private boolean showingActiveDeckCards = false;
     private boolean showingCollectionCards = false;
     private boolean activeDeckEditMode = false;
 
+    private CampaignStarterCase starterCase;
+    private int namingSlot;
+    private boolean choosingInitialSlot;
+    private MatchEdition.Before playableBefore;
+    private CampaignPackOpening openingScreen;
+
     private java.util.List<JButton> actionButtons;
+    private boolean actionsEnabled = true;
+    private static final String FINISH_FOLLOWS = "campaign.finishFollows";
 
-    private ImageIcon buttonIcon;
-    private ImageIcon buttonHoverIcon;
-    private ImageIcon buttonClickedIcon;
-
-    // Scaled card images are expensive to load/resize. Cache by path + size so
-    // collection/active-deck/store result views can reuse already-scaled icons.
-    private final Map<String, ImageIcon> scaledIconCache = new HashMap<String, ImageIcon>();
-    private SwingWorker<List<CardIconData>, Integer> collectionLoadWorker;
-    private long collectionLoadRequestId = 0;
+    private final CampaignImageCache imageCache = new CampaignImageCache(this::findResource);
+    private final DeckCaseArt deckArt = new DeckCaseArt(this::findResource, imageCache, this::playButtonSound);
+    private final CollectionAlbumArt albumArt = new CollectionAlbumArt(deckArt, this::findResource, "collection-album");
+    private final CollectionAlbumArt indexArt = new CollectionAlbumArt(deckArt, this::findResource, "album-index");
+    private final CollectionAlbumArt detailArt = new CollectionAlbumArt(deckArt, this::findResource, "collectors-leaf");
+    private SwingWorker<Void, Void> collectionLoadWorker;
+    private int collectionFirstIndex;
+    private boolean collectionSheetOpen;
 
     private String collectionScopeMode = COLLECTION_SCOPE_PROGRESS;
     private String collectionEraFilterId = COLLECTION_ERA_ALL;
     private String collectionTagFilter = COLLECTION_TAG_ALL;
     private String collectionOwnershipFilter = COLLECTION_OWNERSHIP_OWNED;
+    private String collectionSortMode = COLLECTION_SORT_RATING;
+    private String collectionStatSortMode = COLLECTION_STAT_SORT_NONE;
+    private String collectionNameSearch = "";
     private String collectionFullEraFilter = COLLECTION_ERA_ALL;
     private String collectionFullTagFilter = COLLECTION_TAG_ALL;
     private String collectionFullPartyFilter = COLLECTION_PARTY_ALL;
@@ -158,15 +202,8 @@ public class RunCampaignMode implements Runnable {
     private String collectionFullIdeologyFilter = COLLECTION_IDEOLOGY_ALL;
     private String collectionProgressSortMode = PROGRESS_SORT_ELIGIBLE_CLOSE;
     private String collectionProgressTypeFilter = PROGRESS_TYPE_BOTH;
-    private String trophyTypeFilter = TROPHY_TYPE_ALL;
-    private String trophyStatusFilter = TROPHY_STATUS_ALL;
-    private String trophySortMode = TROPHY_SORT_DEFAULT;
 
     private java.util.List<President> activeDeckDraft = new ArrayList<President>();
-
-    private CampaignTournament activeTournament;
-    private List<President> activeTournamentDeck;
-    private int activeTournamentNextRound = 1;
 
     private CampaignMatchLauncher campaignMatchLauncher;
 
@@ -214,23 +251,21 @@ public class RunCampaignMode implements Runnable {
         return rootPanel;
     }
 
-    /**
-     * Called by the host after the embedded panel is visible. Returns false if
-     * the player chose to quit from the Campaign Mode start dialog.
-     */
+    /** Prepare the first campaign screen before the host replaces its home menu. */
     public boolean startEmbeddedCampaignSession() {
-        if (!embeddedMode) {
-            return false;
-        }
+        return embeddedMode && startCampaignSession();
+    }
 
-        boolean started = showStartDialog();
-        if (!started) {
-            return false;
+    private boolean startCampaignSession() {
+        choosingInitialSlot = true;
+        try {
+            if (!openStartingCampaign()) return false;
+        } finally {
+            choosingInitialSlot = false;
         }
-
         refreshDashboard();
+        displayInitialCampaignDashboard();
         startPlayTimeUiTimer();
-        displayActiveDeckCards();
         return true;
     }
 
@@ -245,56 +280,32 @@ public class RunCampaignMode implements Runnable {
         campaign = new CampaignMode();
         initializeUiResources();
         buildFrame();
-        frame.setVisible(true);
-
-        boolean started = showStartDialog();
-        if (!started) {
+        if (startCampaignSession()) {
+            frame.setVisible(true);
+        } else {
             frame.dispose();
-            return;
         }
-
-        refreshDashboard();
-        startPlayTimeUiTimer();
-        displayActiveDeckCards();
     }
 
     /**
      * Sets up shared scale, audio hook, CustomDialog images, and button art.
      */
     private void initializeUiResources() {
+        GameFonts.installDefaults();
         Dimension fullScreenSize = Toolkit.getDefaultToolkit().getScreenSize();
         cardSize = (int) (fullScreenSize.width / 1920.0 * 275.0);
         if (cardSize <= 0) {
             cardSize = 275;
         }
+        GameScrollBarUI.installDefaults(cardSize);
 
-        soundtrackPlayer = new SoundtrackPlayer(buildSoundtrackTracks());
+        soundtrackPlayer = GameAudioManager.initializeDefaultSoundtrack(PREFIX);
 
         CustomDialog.setGlobalScale(cardSize / 275.0);
         CustomDialog.setGlobalPlayer(soundtrackPlayer);
         CustomDialog.setGlobalFontSize((int) (16.0 * (cardSize / 225.0)));
         CustomDialog.preloadImages();
 
-        int buttonWidth = (int) (260 * (cardSize / 275.0));
-        int buttonHeight = (int) (80 * (cardSize / 275.0));
-        buttonIcon = loadScaledIcon("files/blankbutton.PNG", buttonWidth, buttonHeight);
-        buttonHoverIcon = loadScaledIcon("files/blankbuttonhover.PNG", buttonWidth, buttonHeight);
-        buttonClickedIcon = loadScaledIcon("files/blankbuttonclicked.PNG", buttonWidth, buttonHeight);
-    }
-
-    private List<String> buildSoundtrackTracks() {
-        return Arrays.asList(
-                PREFIX + "files/americathebeautiful.MP3",
-                PREFIX + "files/battlehymnoftherepublic.MP3",
-                PREFIX + "files/columbiathegemoftheocean.MP3",
-                PREFIX + "files/dixie.MP3",
-                PREFIX + "files/mycountrytisofthee.MP3",
-                PREFIX + "files/starsandstripesforever.MP3",
-                PREFIX + "files/starspangledbanner.MP3",
-                PREFIX + "files/whenjohnnycomesmarchinghome.MP3",
-                PREFIX + "files/yankeedoodle.MP3",
-                PREFIX + "files/youreagrandoldflag.MP3"
-        );
     }
 
     private void buildFrame() {
@@ -318,202 +329,322 @@ public class RunCampaignMode implements Runnable {
     }
 
     private JPanel buildRootPanel() {
-        JPanel root = new JPanel(new BorderLayout(10, 10));
-        root.setBorder(new EmptyBorder(16, 16, 16, 16));
-        root.setBackground(new Color(244, 239, 225));
+        JPanel root = new BackgroundPanel("files/campaign-smoked-walnut.png", BackgroundPanel.Scaling.COVER);
+        root.setLayout(new BorderLayout());
+        root.setBackground(new Color(52, 32, 22));
 
-        root.add(buildHeaderPanel(), BorderLayout.NORTH);
+        root.add(new CampaignRibbon(cardSize), BorderLayout.NORTH);
+
+        JPanel body = new JPanel(new BorderLayout(10, 10));
+        body.setOpaque(false);
+        body.setBorder(new EmptyBorder(0, 16, 16, 16));
 
         JPanel center = new JPanel(new BorderLayout(10, 10));
         center.setOpaque(false);
-        center.add(buildStatusPanel(), BorderLayout.NORTH);
+        bulletin = new CampaignBulletin();
+        center.add(bulletin, BorderLayout.NORTH);
+        bulletin.onOpenRecord(this::openCareerRecord);
+        careerView = null;
         center.add(buildDisplayPanel(), BorderLayout.CENTER);
-        root.add(center, BorderLayout.CENTER);
-
-        root.add(buildButtonPanel(), BorderLayout.SOUTH);
-        return root;
+        body.add(center, BorderLayout.CENTER);
+        body.add(buildButtonPanel(), BorderLayout.SOUTH);
+        root.add(body, BorderLayout.CENTER);
+        JPanel screens = new JPanel(new CardLayout());
+        dashboardLayer = new JLayer<>(root);
+        JPanel overlay = dashboardLayer.getGlassPane();
+        overlay.setLayout(new BorderLayout());
+        overlay.setBorder(new EmptyBorder(14, 24, 14, 24));
+        overlay.setFocusCycleRoot(true);
+        // A newspaper covers the campaign controls, including the transparent margins around the paper.
+        MouseAdapter blockTable = new MouseAdapter() {};
+        overlay.addMouseListener(blockTable);
+        overlay.addMouseMotionListener(blockTable);
+        overlay.addMouseWheelListener(e -> e.consume());
+        screens.add(dashboardLayer, "Dashboard");
+        return screens;
     }
 
-    private JPanel buildHeaderPanel() {
-        JPanel header = new JPanel(new BorderLayout(12, 0));
-        header.setOpaque(false);
-
-        JLabel title = new JLabel("Campaign Mode", SwingConstants.CENTER);
-        title.setFont(new Font("Dialog", Font.BOLD, Math.max(28, (int) (34 * (cardSize / 275.0)))));
-        title.setForeground(new Color(20, 35, 65));
-
-        JLabel subtitle = new JLabel("Build your active deck, play matches, and spend Political Capital in the Store", SwingConstants.CENTER);
-        subtitle.setFont(new Font("Dialog", Font.PLAIN, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        subtitle.setForeground(new Color(70, 70, 70));
-
-        JPanel titleStack = new JPanel(new GridLayout(2, 1));
-        titleStack.setOpaque(false);
-        titleStack.add(title);
-        titleStack.add(subtitle);
-
-        JLabel logo = buildLogoLabel();
-        header.add(logo, BorderLayout.WEST);
-        header.add(titleStack, BorderLayout.CENTER);
-        header.add(BoxLikeSpacer.logoWidthSpacer(logo), BorderLayout.EAST);
-
-        return header;
+    private void openCareerRecord() {
+        if (careerView != null || campaign == null || campaign.getPlayer() == null) return;
+        CampaignCareerRecord book = new CampaignCareerRecord(campaign);
+        careerView = new CampaignCareerView(book, deckArt, indexArt, this::closeCareerRecord,
+                match -> openArchivedPaper(new MatchEdition(book, match)));
+        careerHost.add(careerView, "Career");
+        ((CardLayout) careerHost.getLayout()).show(careerHost, "Career");
+        careerView.transferFocus();
+        playButtonSound();
     }
 
-    private JLabel buildLogoLabel() {
-        ImageIcon logoIcon = loadScaledIcon("files/logo.PNG",
-                Math.max(80, (int) (100 * (cardSize / 275.0))),
-                Math.max(80, (int) (100 * (cardSize / 275.0))));
-        JLabel logoLabel = new JLabel();
-        if (logoIcon != null) {
-            logoLabel.setIcon(logoIcon);
-        }
-        logoLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        logoLabel.setPreferredSize(new Dimension(Math.max(100, (int) (120 * (cardSize / 275.0))),
-                Math.max(80, (int) (100 * (cardSize / 275.0)))));
-        return logoLabel;
+    private void closeCareerRecord() {
+        if (careerView == null) return;
+        closeArchivedPaper();
+        ((CardLayout) careerHost.getLayout()).show(careerHost, "Campaign");
+        careerHost.remove(careerView);
+        careerView = null;
+        bulletin.focusRecord();
+        careerHost.revalidate();
+        careerHost.repaint();
     }
 
-    private JPanel buildStatusPanel() {
-        JPanel statusPanel = new JPanel(new GridLayout(3, 2, 10, 10));
-        statusPanel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(12, 12, 12, 12)
-        ));
-        statusPanel.setBackground(new Color(255, 250, 235));
-
-        nameLabel = makeStatusLabel("Name: ");
-        pcLabel = makeStatusLabel("Political Capital: ");
-        recordLabel = makeStatusLabel("Record: ");
-        collectionLabel = makeStatusLabel("Collection: ");
-        activeDeckLabel = makeStatusLabel("Time Played: ");
-        deckStrengthLabel = makeStatusLabel("Active Deck Strength: ");
-
-        statusPanel.add(nameLabel);
-        statusPanel.add(pcLabel);
-        statusPanel.add(recordLabel);
-        statusPanel.add(collectionLabel);
-        statusPanel.add(activeDeckLabel);
-        statusPanel.add(deckStrengthLabel);
-
-        return statusPanel;
+    private void openArchivedPaper(MatchEdition edition) {
+        JPanel overlay = dashboardLayer.getGlassPane();
+        if (overlay.isVisible()) return;
+        JButton back = makeDashboardButton("Back to Archive");
+        back.addActionListener(event -> {
+            closeArchivedPaper();
+            careerView.focusArchive();
+        });
+        JButton more = edition.objectives.size() <= 5 ? null : makeDashboardButton("More objectives");
+        CampaignNewspaper paper = new CampaignNewspaper(edition, imageCache, this::findResource,
+                back, null, more, null);
+        back.registerKeyboardAction(e -> back.doClick(0), KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0),
+                JComponent.WHEN_FOCUSED);
+        overlay.add(paper, BorderLayout.CENTER);
+        overlay.setVisible(true);
+        overlay.revalidate();
+        overlay.repaint();
+        back.requestFocusInWindow();
     }
 
-    private JLabel makeStatusLabel(String text) {
-        JLabel label = new JLabel(text);
-        label.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        label.setForeground(new Color(35, 35, 35));
-        return label;
+    private void closeArchivedPaper() {
+        JPanel overlay = dashboardLayer.getGlassPane();
+        overlay.setVisible(false);
+        overlay.removeAll();
     }
 
     private JPanel buildDisplayPanel() {
-        JPanel outer = new JPanel(new BorderLayout(10, 10));
-        outer.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(12, 12, 12, 12)
-        ));
-        outer.setBackground(new Color(255, 253, 245));
+        BackgroundPanel outer = new BackgroundPanel("files/campaign-tavern-card-tray.png", 44, 37);
+        outer.setLayout(new BorderLayout());
+        outer.setBorder(new EmptyBorder(14, 14, 14, 14) {
+            @Override public Insets getBorderInsets(Component tray, Insets insets) {
+                if (careerView != null || collectionSpine == null || !collectionSpine.isVisible()) {
+                    return super.getBorderInsets(tray, insets);
+                }
+                // The collection spine and case share the frame inside the tavern tray.
+                double scale = tray.getWidth() / 1888.0;
+                int side = Math.max(1, (int) Math.round(24 * scale));
+                insets.set(0, side, Math.max(1, (int) Math.round(4 * scale)), side);
+                return insets;
+            }
+        });
+        outer.setBackground(new Color(200, 206, 179));
 
         displayTitleLabel = new JLabel("Campaign Dashboard", SwingConstants.CENTER);
-        displayTitleLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(20, (int) (24 * (cardSize / 275.0)))));
+        displayTitleLabel.setFont(GameFonts.font(Font.BOLD, Math.max(20, (int) (24 * (cardSize / 275.0)))));
         displayTitleLabel.setForeground(new Color(20, 35, 65));
-        outer.add(displayTitleLabel, BorderLayout.NORTH);
+        displayTitleLabel.setBorder(new EmptyBorder(0, 0, 10, 0));
+        collectionSpine = new CampaignCollectionSpine(deckArt,
+                () -> navigateRoster(this::displayActiveDeckCards), () -> navigateRoster(this::displayCollectionCards),
+                () -> navigateRoster(this::displayPersonalCardHallOfFame), () -> navigateRoster(this::displayTrophyCabinet),
+                () -> navigateRoster(this::displayObjectives));
+        collectionSpine.setVisible(false);
+        JPanel heading = new JPanel(new BorderLayout());
+        heading.setOpaque(false);
+        heading.add(collectionSpine, BorderLayout.NORTH);
+        heading.add(displayTitleLabel, BorderLayout.CENTER);
+        JPanel campaignContent = new JPanel(new BorderLayout());
+        campaignContent.setOpaque(false);
+        campaignContent.add(heading, BorderLayout.NORTH);
 
         displayPanel = new JPanel(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-        JLabel placeholder = new JLabel("", SwingConstants.CENTER);
-        placeholder.setFont(new Font("Dialog", Font.PLAIN, Math.max(18, (int) (22 * (cardSize / 275.0)))));
-        placeholder.setForeground(new Color(90, 80, 65));
-        displayPanel.add(placeholder, BorderLayout.CENTER);
-
+        displayPanel.setOpaque(false);
         displayScrollPane = new JScrollPane(displayPanel);
         displayScrollPane.setBorder(BorderFactory.createEmptyBorder());
         displayScrollPane.getVerticalScrollBar().setUnitIncrement(24);
         displayScrollPane.getHorizontalScrollBar().setUnitIncrement(24);
-        displayScrollPane.getViewport().setBackground(new Color(255, 253, 245));
-        outer.add(displayScrollPane, BorderLayout.CENTER);
+        displayScrollPane.setOpaque(false);
+        displayScrollPane.getViewport().setOpaque(false);
+        // Repaint the scrolling cards over the stationary tray lining.
+        displayScrollPane.getViewport().setScrollMode(JViewport.SIMPLE_SCROLL_MODE);
+        campaignContent.add(displayScrollPane, BorderLayout.CENTER);
+        careerHost = new JPanel(new CardLayout());
+        careerHost.setOpaque(false);
+        careerHost.add(campaignContent, "Campaign");
+        outer.add(careerHost, BorderLayout.CENTER);
 
         return outer;
     }
 
-    private JPanel buildButtonPanel() {
-        actionButtons = new java.util.ArrayList<JButton>();
+    private enum CampaignSection {
+        QUICK_PLAY, LEAGUE, TOURNAMENTS, STORE, SETS, COLLECTION
+    }
 
-        JPanel buttonPanel = new JPanel(new GridLayout(1, 6, 10, 10));
+    private JPanel buildButtonPanel() {
+        actionButtons = new ArrayList<>();
+        navigationButtons.clear();
+        final int gap = 8;
+        JPanel buttonPanel = new JPanel(new GridLayout(1, 0, gap, 0)) {
+            @Override
+            public Dimension getPreferredSize() {
+                Dimension size = super.getPreferredSize();
+                Container parent = getParent();
+                if (parent != null && parent.getWidth() > 0 && getComponentCount() > 0) {
+                    Insets parentInsets = parent.getInsets();
+                    Insets insets = getInsets();
+                    int available = parent.getWidth() - parentInsets.left - parentInsets.right
+                            - insets.left - insets.right;
+                    int buttonWidth = Math.max(0, (available - gap * (getComponentCount() - 1)) / getComponentCount());
+                    size.height = Math.min(size.height,
+                            CampaignNavigationButton.heightForWidth(buttonWidth) + insets.top + insets.bottom);
+                }
+                return size;
+            }
+        };
         buttonPanel.setOpaque(false);
         buttonPanel.setBorder(new EmptyBorder(8, 0, 0, 0));
-
-        JButton playMatchButton = makeButton("Quick Play");
-        playMatchButton.addActionListener(e -> displayMatchOptionsDashboard());
-
-        JButton leagueButton = makeButton("League");
-        leagueButton.addActionListener(e -> displayLeagueDashboard());
-
-        JButton tournamentsButton = makeButton("Tournaments");
-        tournamentsButton.addActionListener(e -> displayTournamentsDashboard());
-
-        JButton packsButton = makeButton("Store");
-        packsButton.addActionListener(e -> displayStoreDashboard());
-
-        JButton collectionButton = makeButton("Collection");
-        collectionButton.addActionListener(e -> displayCollectionCards());
-
-        JButton quitButton = makeButton(embeddedMode ? "Campaign Menu" : "Save and Quit");
-        quitButton.addActionListener(e -> confirmSaveAndQuit());
-
-        buttonPanel.add(playMatchButton);
-        buttonPanel.add(leagueButton);
-        buttonPanel.add(tournamentsButton);
-        buttonPanel.add(packsButton);
-        buttonPanel.add(collectionButton);
-        buttonPanel.add(quitButton);
-
+        Map<RailFace, ImageIcon> faces = new EnumMap<>(RailFace.class);
+        for (RailFace face : RailFace.values()) {
+            URL image = findResource("files/campaign-nav/" + face.fileName + ".png");
+            if (image != null) faces.put(face, new ImageIcon(image));
+        }
+        addNavigationButton(buttonPanel, faces, CampaignSection.QUICK_PLAY, "Quick Play", this::displayMatchOptionsDashboard);
+        addNavigationButton(buttonPanel, faces, CampaignSection.LEAGUE, "League", this::displayLeagueDashboard);
+        addNavigationButton(buttonPanel, faces, CampaignSection.TOURNAMENTS, "Tournaments", this::displayTournamentsDashboard);
+        addNavigationButton(buttonPanel, faces, CampaignSection.STORE, "Store", this::displayStoreDashboard);
+        addNavigationButton(buttonPanel, faces, CampaignSection.SETS, "Sets", this::displaySetsDashboard);
+        addNavigationButton(buttonPanel, faces, CampaignSection.COLLECTION, "Collection", this::displayActiveDeckCards);
+        addNavigationButton(buttonPanel, faces, null, embeddedMode ? "Campaign Menu" : "Save and Quit", this::confirmSaveAndQuit);
         return buttonPanel;
     }
 
-    private JButton makeButton(String text) {
-        JButton button = new JButton(text);
-        button.setFocusPainted(false);
-        button.setContentAreaFilled(false);
-        button.setBorderPainted(false);
-        button.setOpaque(false);
-        button.setForeground(new Color(222, 162, 6));
-        button.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (18 * (cardSize / 275.0)))));
-        button.setHorizontalTextPosition(SwingConstants.CENTER);
-        button.setPreferredSize(new Dimension(
-                Math.max(220, (int) (260 * (cardSize / 275.0))),
-                Math.max(65, (int) (80 * (cardSize / 275.0)))
-        ));
-
-        if (buttonIcon != null) {
-            button.setIcon(buttonIcon);
-            button.setRolloverIcon(buttonHoverIcon);
-            button.setPressedIcon(buttonClickedIcon);
-        }
-
-        button.addActionListener(e -> playButtonSound());
+    private void addNavigationButton(JPanel panel, Map<RailFace, ImageIcon> faces, CampaignSection section,
+            String label, Runnable action) {
+        int width = Math.max(120, Math.round(250 * cardSize / 275f));
+        JButton button = new CampaignNavigationButton(label, faces, width);
+        button.addActionListener(event -> {
+            closeCareerRecord();
+            playButtonSound();
+            action.run();
+        });
+        if (section != null) navigationButtons.put(section, button);
         actionButtons.add(button);
-        return button;
+        panel.add(button);
     }
 
-    private boolean showStartDialog() {
+    private void selectCampaignSection(CampaignSection section) {
+        navigationButtons.forEach((destination, button) -> button.setSelected(destination == section));
+    }
+
+    private enum RailFace {
+        NORMAL("normal"), HOVER("hover"), PRESSED("pressed"), SELECTED("selected"),
+        SELECTED_HOVER("selected-hover"), SELECTED_PRESSED("selected-pressed");
+
+        private final String fileName;
+
+        RailFace(String fileName) {
+            this.fileName = fileName;
+        }
+    }
+
+    /** The six faces share the same bounds, so the hit area stays stable during a press. */
+    private static final class CampaignNavigationButton extends JButton {
+        private static final Color CREAM = new Color(0xF6E4BA);
+        private static final Color DARK = new Color(0x321C11);
+        private static final int SOURCE_WIDTH = 500;
+        private static final int SOURCE_HEIGHT = 176;
+        private final Map<RailFace, ImageIcon> faces;
+        private final int preferredWidth;
+
+        CampaignNavigationButton(String name, Map<RailFace, ImageIcon> faces, int preferredWidth) {
+            super(name);
+            this.faces = faces;
+            this.preferredWidth = preferredWidth;
+            setPreferredSize(new Dimension(preferredWidth, heightForWidth(preferredWidth)));
+            setOpaque(false);
+            setBorderPainted(false);
+            setContentAreaFilled(false);
+            setFocusPainted(false);
+            setRequestFocusEnabled(false);
+            setRolloverEnabled(true);
+            setForeground(CREAM);
+            getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0, false), "pressed");
+            getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0, true), "released");
+        }
+
+        static int heightForWidth(int width) {
+            return Math.round(width * SOURCE_HEIGHT / (float) SOURCE_WIDTH);
+        }
+
+        private RailFace face(boolean pressed, boolean hovered) {
+            if (isSelected()) {
+                if (pressed) return RailFace.SELECTED_PRESSED;
+                return hovered ? RailFace.SELECTED_HOVER : RailFace.SELECTED;
+            }
+            if (pressed) return RailFace.PRESSED;
+            return hovered ? RailFace.HOVER : RailFace.NORMAL;
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            ButtonModel model = getModel();
+            boolean pressed = isEnabled() && model.isPressed() && model.isArmed();
+            boolean highlighted = isEnabled() && ButtonFocus.isHighlighted(this);
+            ImageIcon artwork = faces.get(face(pressed, highlighted));
+            int width = Math.min(preferredWidth, Math.min(getWidth(), getHeight() * SOURCE_WIDTH / SOURCE_HEIGHT));
+            int height = heightForWidth(width);
+            if (width <= 0 || height <= 0) return;
+            int x = (getWidth() - width) / 2;
+            int y = (getHeight() - height) / 2;
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                if (artwork != null) {
+                    g.drawImage(artwork.getImage(), x, y, width, height, this);
+                } else {
+                    g.setColor(isSelected() ? new Color(0xD8B56D) : DARK);
+                    g.fillRoundRect(x, y, width, height, 10, 10);
+                }
+                float scale = width / (float) SOURCE_WIDTH;
+                Font labelFont = GameFonts.titleFont(Math.max(10f, 52f * scale));
+                FontMetrics metrics = g.getFontMetrics(labelFont);
+                int labelWidth = Math.round(width * 0.78f);
+                while (labelFont.getSize2D() > 8f && metrics.stringWidth(getText()) > labelWidth) {
+                    labelFont = labelFont.deriveFont(labelFont.getSize2D() - 0.5f);
+                    metrics = g.getFontMetrics(labelFont);
+                }
+                int centerY = y + Math.round(height * 0.51f);
+                int baseline = centerY + (metrics.getAscent() - metrics.getDescent()) / 2
+                        + (pressed ? Math.max(1, Math.round(4 * scale)) : 0);
+                g.setFont(labelFont);
+                g.setColor(isSelected() ? DARK : CREAM);
+                g.drawString(getText(), (getWidth() - metrics.stringWidth(getText())) / 2, baseline);
+                if (!isEnabled()) {
+                    g.setColor(new Color(29, 23, 19, 95));
+                    g.fillRoundRect(x + 3, y + height / 10, width - 6, height * 4 / 5, 10, 10);
+                }
+            } finally {
+                g.dispose();
+            }
+        }
+    }
+
+    private boolean openStartingCampaign() {
+        boolean tryAutomaticResume = true;
         while (true) {
             campaign.migrateLegacySingleSaveIfNeeded();
 
             if (campaign.hasAnySaveSlot()) {
                 final int defaultSlot = campaign.getDefaultContinueSlot();
                 CampaignMode.SaveSlotSummary defaultSummary = campaign.getSaveSlotSummary(defaultSlot);
-                String welcomeName = defaultSummary == null || !defaultSummary.exists()
+                if (tryAutomaticResume && defaultSummary.exists() && !defaultSummary.isCorrupt()
+                        && !defaultSummary.hasPendingPlayableMatch()) {
+                    OperationResult load = captureBooleanOutput(() -> campaign.loadCampaignFromSlot(defaultSlot));
+                    if (load.success || offerAutomaticBackupRecovery(defaultSlot, load.output)) return true;
+                }
+                tryAutomaticResume = false;
+                String welcomeName = !defaultSummary.exists()
                         ? "Campaign Manager"
                         : defaultSummary.getPlayerName();
 
                 int choice = showChoiceDialog(
-                        "Welcome back, " + welcomeName + "!\n\n"
+                        "Welcome back, " + PoliticalCapitalDisplay.htmlText(welcomeName) + "!\n\n"
                                 + "Continue your active campaign, load another save slot, "
                                 + "or start a new campaign.\n\n"
                                 + "Current campaign:\n"
-                                + (defaultSummary == null
-                                        ? "Slot " + defaultSlot
-                                        : defaultSummary.getOneLineSummary()),
+                                + slotSummaryHtml(defaultSummary, false)
+                                + (defaultSummary.hasPendingPlayableMatch()
+                                        ? "\n\nContinuing counts the interrupted match as a forfeit loss." : ""),
                         "files/setuptitle.PNG",
                         new String[] { "Continue Campaign", "Load Campaign", "New Campaign", "Quit" },
                         "settings",
@@ -523,11 +654,7 @@ public class RunCampaignMode implements Runnable {
 
                 if (choice == 0) {
                     OperationResult result = captureBooleanOutput(() -> campaign.loadCampaignFromSlot(defaultSlot));
-                    appendLog(result.output);
-                    if (result.success) {
-                        return true;
-                    }
-                    showShortDialog("Load Failed", "Load failed. You can load another save, start a new campaign, or quit.", true);
+                    if (result.success || offerAutomaticBackupRecovery(defaultSlot, result.output)) return true;
                 } else if (choice == 1) {
                     if (showLoadCampaignDialog(true)) {
                         return true;
@@ -540,43 +667,17 @@ public class RunCampaignMode implements Runnable {
                     return false;
                 }
             } else {
-                int choice = showChoiceDialog(
-                        "Welcome to Campaign Mode!\n\nBuild your presidential collection, play matches, "
-                                + "win era tournaments, and spend Political Capital in the Store.\n\n"
-                                + "Ready to start a new campaign?",
-                        "files/setuptitle.PNG",
-                        new String[] { "Start New Campaign", "Quit" },
-                        "settings",
-                        1.15,
-                        1.35
-                );
-
-                if (choice == 0) {
-                    campaign.setActiveSaveSlot(1);
-                    return startNewCampaignFromDialog();
-                }
-                return false;
+                return startNewCampaignFromDialog(1);
             }
         }
     }
 
     private boolean showStartNewCampaignSlotDialog() {
         List<CampaignMode.SaveSlotSummary> summaries = campaign.getSaveSlotSummaries();
-        String[] options = new String[summaries.size() + 1];
-        for (int i = 0; i < summaries.size(); i++) {
-            options[i] = summaries.get(i).getOneLineSummary();
-        }
-        options[summaries.size()] = "Back";
-
-        int choice = showChoiceDialog(
+        int choice = showSlotChoices(
                 "Choose a save slot for the new campaign.\n\n"
                         + "Starting a new campaign in an occupied slot will overwrite that slot.",
-                "files/setuptitle.PNG",
-                options,
-                "settings",
-                1.15,
-                1.85
-        );
+                summaries, "Back", 1.15, 1.85);
 
         if (choice < 0 || choice >= summaries.size()) {
             return false;
@@ -586,9 +687,9 @@ public class RunCampaignMode implements Runnable {
         int slot = selected.getSlotNumber();
         if (selected.exists()) {
             int confirm = showChoiceDialog(
-                    selected.getDetailedSummary()
+                    slotSummaryHtml(selected, true)
                             + "\n\nThis will permanently overwrite Save Slot " + slot + ". Continue?",
-                    "files/settingstitle.PNG",
+                    MatchedWalnutArt.CONFIRM,
                     new String[] { "Yes, Overwrite", "No" },
                     "settings",
                     1.15,
@@ -599,27 +700,15 @@ public class RunCampaignMode implements Runnable {
             }
         }
 
-        campaign.setActiveSaveSlot(slot);
-        return startNewCampaignFromDialog();
+        return startNewCampaignFromDialog(slot);
     }
 
     private boolean showLoadCampaignDialog(boolean startupMode) {
         while (true) {
             List<CampaignMode.SaveSlotSummary> summaries = campaign.getSaveSlotSummaries();
-            String[] options = new String[summaries.size() + 1];
-            for (int i = 0; i < summaries.size(); i++) {
-                options[i] = summaries.get(i).getOneLineSummary();
-            }
-            options[summaries.size()] = startupMode ? "Back" : "Cancel";
-
-            int choice = showChoiceDialog(
+            int choice = showSlotChoices(
                     "Load Campaign\n\nChoose one of your Campaign Mode save slots.",
-                    "files/setuptitle.PNG",
-                    options,
-                    "settings",
-                    1.2,
-                    1.95
-            );
+                    summaries, startupMode ? "Back" : "Cancel", 1.2, 1.95);
 
             if (choice < 0 || choice >= summaries.size()) {
                 return false;
@@ -631,26 +720,25 @@ public class RunCampaignMode implements Runnable {
             if (!selected.exists()) {
                 int emptyChoice = showChoiceDialog(
                         "Save Slot " + slot + " is empty.\n\nStart a new campaign in this slot?",
-                        "files/setuptitle.PNG",
+                        MatchedWalnutArt.SAVE_LOAD,
                         new String[] { "Start New Campaign", "Back" },
                         "settings",
                         0.95,
                         1.25
                 );
                 if (emptyChoice == 0) {
-                    campaign.setActiveSaveSlot(slot);
-                    return startNewCampaignFromDialog();
+                    return startNewCampaignFromDialog(slot);
                 }
                 continue;
             }
 
             int action = showChoiceDialog(
-                    selected.getDetailedSummary()
+                    slotSummaryHtml(selected, true)
                             + (selected.hasPendingPlayableMatch()
                                     ? "\n\nWarning: this save has an abandoned playable match. Continuing will count it as a forfeit loss."
                                     : ""),
-                    "files/setuptitle.PNG",
-                    new String[] { "Continue", "Restart Slot", "Rename Slot", "Duplicate Slot", "Delete Slot", "Back" },
+                    MatchedWalnutArt.SAVE_LOAD,
+                    new String[] { "Continue", "Rename Slot", "Duplicate Slot", "Delete Slot", "Back" },
                     "settings",
                     1.25,
                     1.7
@@ -658,52 +746,100 @@ public class RunCampaignMode implements Runnable {
 
             if (action == 0) {
                 OperationResult result = captureBooleanOutput(() -> campaign.loadCampaignFromSlot(slot));
-                appendLog(result.output);
                 if (result.success) {
-                    refreshDashboard();
-                    displayActiveDeckCards();
                     return true;
                 }
-                showShortDialog("Load Failed", "Could not load Save Slot " + slot + ".", true);
-            } else if (action == 1) {
-                int confirm = showChoiceDialog(
-                        "Restarting Save Slot " + slot + " will permanently overwrite this campaign.\n\nAre you absolutely sure?",
-                        "files/settingstitle.PNG",
-                        new String[] { "Yes, Restart", "No" },
-                        "settings",
-                        1.0,
-                        1.35
-                );
-                if (confirm == 0) {
-                    campaign.setActiveSaveSlot(slot);
-                    return startNewCampaignFromDialog();
+
+                if (offerAutomaticBackupRecovery(slot, result.output)) {
+                    return true;
                 }
-            } else if (action == 2) {
+            } else if (action == 1) {
                 renameSaveSlotFromMenu(slot, selected);
-            } else if (action == 3) {
+            } else if (action == 2) {
                 duplicateSaveSlotFromMenu(slot);
-            } else if (action == 4) {
+            } else if (action == 3) {
                 int confirm = showChoiceDialog(
-                        "Delete Save Slot " + slot + "?\n\nThis cannot be undone.",
-                        "files/errortitle.PNG",
+                        "Delete Save Slot " + slot + "?\n\n"
+                                + "This deletes the primary save and its automatic rollback backup. "
+                                + "Manually exported backups are left untouched.",
+                        MatchedWalnutArt.CONFIRM,
                         new String[] { "Yes, Delete", "No" },
                         "error",
                         0.9,
                         1.2
                 );
                 if (confirm == 0) {
-                    OperationResult result = captureBooleanOutput(() -> campaign.deleteSaveSlot(slot));
-                    appendLog(result.output);
-                    showShortDialog(
-                            result.success ? "Save Deleted" : "Delete Failed",
-                            result.success
-                                    ? "Save Slot " + slot + " deleted."
-                                    : "Could not delete Save Slot " + slot + ".",
-                            !result.success
-                    );
+                    boolean deletingOpenCampaign = !startupMode && slot == campaign.getActiveSaveSlot();
+                    if (deleteConfirmedSlot(slot, deletingOpenCampaign) && deletingOpenCampaign) {
+                        return false;
+                    }
                 }
             }
         }
+    }
+
+    private boolean offerAutomaticBackupRecovery(int slot, String loadFailureOutput) {
+        if (campaign == null || !campaign.hasAutomaticBackup(slot)) {
+            showShortDialog(
+                    "Load Failed",
+                    "Could not load Save Slot " + slot + ".\n\n"
+                            + safeDialogText(loadFailureOutput, "No automatic backup is available."),
+                    true
+            );
+            return false;
+        }
+
+        int recover = showChoiceDialog(
+                "Save Slot " + slot + " could not be loaded.\n\n"
+                        + "An automatic backup from the previous successful save is available. "
+                        + "Restoring it will preserve the failed primary as a separate recovery file.",
+                MatchedWalnutArt.SAVE_LOAD,
+                new String[] { "Restore Automatic Backup", "Cancel" },
+                "error",
+                1.1,
+                1.45
+        );
+        if (recover != 0) {
+            return false;
+        }
+
+        OperationResult restoreResult = captureBooleanOutput(
+                () -> campaign.restoreAutomaticBackup(slot)
+        );
+        if (!restoreResult.success) {
+            showShortDialog(
+                    "Restore Failed",
+                    safeDialogText(
+                            restoreResult.output,
+                            "The automatic backup could not be restored."
+                    ),
+                    true
+            );
+            return false;
+        }
+
+        OperationResult reloadResult = captureBooleanOutput(
+                () -> campaign.loadCampaignFromSlot(slot)
+        );
+        if (!reloadResult.success) {
+            showShortDialog(
+                    "Restore Failed",
+                    "The automatic backup was copied into place, but it still could not be loaded.\n\n"
+                            + safeDialogText(reloadResult.output, "Unknown load error."),
+                    true
+            );
+            return false;
+        }
+
+        showShortDialog(
+                MatchedWalnutArt.SAVE_LOAD,
+                safeDialogText(
+                        restoreResult.output,
+                        "The automatic backup was restored successfully."
+                ),
+                false
+        );
+        return true;
     }
 
     private void renameSaveSlotFromMenu(final int slot, CampaignMode.SaveSlotSummary summary) {
@@ -713,11 +849,10 @@ public class RunCampaignMode implements Runnable {
         }
 
         String currentName = summary.getPlayerName();
-        String newName = CustomDialog.showInputDialog(
-                frame,
-                "Rename Save Slot " + slot + ".\n\nCurrent name: " + currentName
-                        + "\n\nEnter the new campaign name:",
-                "files/settingstitle.PNG"
+        String newName = promptForCampaignName(
+                "Rename Save Slot " + slot + ".\n\nCurrent campaign manager: " + currentName
+                        + "\n\nEnter the new campaign manager:",
+                MatchedWalnutArt.SAVE_LOAD
         );
 
         if (newName == null) {
@@ -725,18 +860,17 @@ public class RunCampaignMode implements Runnable {
         }
         newName = newName.trim();
         if (newName.isEmpty()) {
-            showShortDialog("Rename Failed", "Campaign name cannot be blank.", true);
+            showShortDialog("Rename Failed", "Campaign manager cannot be blank.", true);
             return;
         }
 
         final String cleanName = newName;
         OperationResult result = captureBooleanOutput(() -> campaign.renameSaveSlot(slot, cleanName));
-        appendLog(result.output);
         if (result.success) {
             refreshDashboard();
         }
         showShortDialog(
-                result.success ? "Save Renamed" : "Rename Failed",
+                MatchedWalnutArt.SAVE_LOAD,
                 result.success
                         ? "Save Slot " + slot + " renamed to " + cleanName + "."
                         : "Could not rename Save Slot " + slot + ".",
@@ -758,20 +892,9 @@ public class RunCampaignMode implements Runnable {
             return;
         }
 
-        String[] options = new String[destinations.size() + 1];
-        for (int i = 0; i < destinations.size(); i++) {
-            options[i] = destinations.get(i).getOneLineSummary();
-        }
-        options[destinations.size()] = "Back";
-
-        int choice = showChoiceDialog(
+        int choice = showSlotChoices(
                 "Duplicate Save Slot " + sourceSlot + "\n\nChoose a destination slot.",
-                "files/setuptitle.PNG",
-                options,
-                "settings",
-                1.1,
-                1.85
-        );
+                destinations, "Back", 1.1, 1.85);
 
         if (choice < 0 || choice >= destinations.size()) {
             return;
@@ -782,11 +905,11 @@ public class RunCampaignMode implements Runnable {
 
         if (destination.exists()) {
             int confirm = showChoiceDialog(
-                    destination.getDetailedSummary()
+                    slotSummaryHtml(destination, true)
                             + "\n\nDuplicating Save Slot " + sourceSlot
                             + " into Save Slot " + destinationSlot
                             + " will permanently overwrite this destination slot. Continue?",
-                    "files/settingstitle.PNG",
+                    MatchedWalnutArt.CONFIRM,
                     new String[] { "Yes, Overwrite", "No" },
                     "settings",
                     1.2,
@@ -800,9 +923,8 @@ public class RunCampaignMode implements Runnable {
         OperationResult result = captureBooleanOutput(
                 () -> campaign.duplicateSaveSlot(sourceSlot, destinationSlot)
         );
-        appendLog(result.output);
         showShortDialog(
-                result.success ? "Save Duplicated" : "Duplicate Failed",
+                MatchedWalnutArt.SAVE_LOAD,
                 result.success
                         ? "Save Slot " + sourceSlot + " duplicated into Save Slot "
                                 + destinationSlot + "."
@@ -811,97 +933,184 @@ public class RunCampaignMode implements Runnable {
         );
     }
 
-    private boolean startNewCampaignFromDialog() {
-        String name = CustomDialog.showInputDialog(
-                frame,
-                "What should we call your campaign manager? Leave blank for Player:",
-                "files/setuptitle.PNG"
-        );
+    /** A blank submitted name and a dismissed form have different meanings during setup. */
+    private String promptForCampaignName(String message, String heading) {
+        CustomDialog form = new CustomDialog(frame, message, heading, null, "input");
+        return form.getSelectedOption() == 0 ? form.getInputText() : null;
+    }
 
-        if (name == null) {
-            name = "";
-        }
-        name = name.trim();
-        if (name.isEmpty()) {
-            name = "Player";
-        }
+    private boolean returnToCampaignAfterNaming;
 
-        int selectedSlot = campaign == null ? 1 : campaign.getActiveSaveSlot();
-        campaign = new CampaignMode(name);
-        campaign.setActiveSaveSlot(selectedSlot);
-        OperationResult result = captureVoidOutput(() -> campaign.startNewCampaign());
-        appendLog(result.output);
-        showLongTextDialog("New Campaign Started", result.output);
-        refreshDashboard();
+    private boolean startNewCampaignFromDialog(int selectedSlot) {
+        namingSlot = selectedSlot;
+        returnToCampaignAfterNaming = !choosingInitialSlot;
         return true;
     }
 
+    private void createGuidedCampaign(String name) {
+        if (namingSlot == 0) return;
+        CampaignMode candidate = new CampaignMode(name.isEmpty() ? "Player" : name);
+        if (!captureBooleanOutput(() -> candidate.startNewCampaign(namingSlot, true)).success) {
+            showShortDialog("Campaign creation failed", "Could not save the campaign in slot "
+                    + namingSlot + ". Please try again.", true);
+            return;
+        }
+        namingSlot = 0;
+        campaign = candidate;
+        refreshDashboard();
+        displayInitialCampaignDashboard();
+    }
+
+    private void displayInitialCampaignDashboard() {
+        closePackOpening();
+        AchievementNotice.clear(frame);
+        playableBefore = null;
+        if (namingSlot == 0) {
+            campaign.observeAchievements(goals -> AchievementNotice.show(frame, goals));
+        }
+        if (namingSlot != 0 || campaign.getStarterIntroduction() != null) {
+            displayStarterCase();
+        } else if (campaign.getPendingTournamentFinish() != null) {
+            displayTournamentFinish(campaign.getPendingTournamentFinish());
+        } else if (hasCompletedLeagueSeason()) {
+            displayLeagueReview();
+        } else {
+            displayActiveDeckCards();
+        }
+    }
+
+    private void removeStarterCase() {
+        if (starterCase == null) return;
+        rootPanel.remove(starterCase);
+        starterCase = null;
+        ((CardLayout) rootPanel.getLayout()).show(rootPanel, "Dashboard");
+    }
+
+    private void displayStarterCase() {
+        removeStarterCase();
+        leaveRosterScreen();
+        StarterIntroduction intro = namingSlot == 0 ? campaign.getStarterIntroduction() : null;
+        String manager = intro == null ? "" : campaign.getPlayer().getName();
+        starterCase = new CampaignStarterCase(deckArt, imageCache, intro, manager, name -> {
+            if (intro == null) createGuidedCampaign(name);
+            else if (intro.ready()) finishStarter(intro, true);
+            else if (campaign.getStarterIntroduction() == intro) {
+                showPackOpenings(Collections.singletonList(intro.packs.get(intro.step)), null, null, null, () -> {
+                    if (!campaign.advanceStarter(intro)) {
+                        showShortDialog("Starter deck", "Could not save your progress. Your pack is safe to reopen.", true);
+                    }
+                    displayStarterCase();
+                });
+            }
+        }, () -> {
+            if (intro != null) finishStarter(intro, false);
+            else {
+                namingSlot = 0;
+                removeStarterCase();
+                if (returnToCampaignAfterNaming) displayInitialCampaignDashboard();
+                else returnToMainHomeScreen();
+            }
+        });
+        rootPanel.add(starterCase, "Starter case");
+        ((CardLayout) rootPanel.getLayout()).show(rootPanel, "Starter case");
+        rootPanel.revalidate();
+        rootPanel.repaint();
+    }
+
+    private void finishStarter(StarterIntroduction intro, boolean play) {
+        if (!campaign.advanceStarter(intro)) {
+            showShortDialog("Starter deck", "Could not save your progress. Please try again.", true);
+            return;
+        }
+        campaign.discardPackReveal();
+        removeStarterCase();
+        refreshDashboard();
+        if (play) displayMatchOptionsDashboard();
+        else displayActiveDeckCards();
+    }
+
+    void recordLiveRound(ObjectiveMatch match) {
+        campaign.recordLiveRound(match);
+    }
+
+    /** Presents committed openings one at a time. Navigation and inspection never roll new cards. */
+    private void showPackOpenings(List<CampaignMode.OpenedPack> packs, String storeCover, CampaignSet set,
+            CampaignTournament tournament, Runnable finished) {
+        if (packs.isEmpty()) {
+            finished.run();
+            return;
+        }
+        CampaignMode.OpenedPack pack = packs.get(0);
+        boolean starter = pack.source == CampaignCardRecord.Source.STARTER_DECK;
+        boolean last = packs.size() == 1;
+        String next = !last ? "Next Pack" : starter ? "Add to Deck" : "Continue";
+        String wrapper = storeCover != null ? "files/store/" + storeCover
+                : CampaignRewardPacksView.wrapperPath(CampaignRewardPacksView.wrapperName(pack, set));
+        String title = CampaignRewardPacksView.packTitle(pack, tournament);
+        CampaignMode owner = campaign;
+        long revealId = owner.getPackRevealId();
+        // Wait until the whole batch has been revealed before offering its duplicate copies.
+        JButton sell = last && !starter ? makeQuicksellButton(owner, revealId) : null;
+        CampaignPackOpening screen = new CampaignPackOpening(imageCache, title, wrapper,
+                pack.cards, pack.duplicates, next, sell, () -> {
+                    if (campaign != owner || owner.getPackRevealId() != revealId) return;
+                    closePackOpening();
+                    if (last) {
+                        if (!starter) owner.discardPackReveal(revealId);
+                        finished.run();
+                    } else {
+                        showPackOpenings(packs.subList(1, packs.size()), storeCover, set, tournament, finished);
+                    }
+                });
+        closePackOpening();
+        openingScreen = screen;
+        rootPanel.add(screen, "Pack opening");
+        ((CardLayout) rootPanel.getLayout()).show(rootPanel, "Pack opening");
+        rootPanel.revalidate();
+        rootPanel.repaint();
+        if (starter) screen.openPack();
+    }
+
+    private void closePackOpening() {
+        if (openingScreen == null) return;
+        rootPanel.remove(openingScreen);
+        openingScreen = null;
+        ((CardLayout) rootPanel.getLayout()).show(rootPanel, "Dashboard");
+        rootPanel.revalidate();
+        rootPanel.repaint();
+    }
+
     private void displayMatchOptionsDashboard() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+        selectCampaignSection(CampaignSection.QUICK_PLAY);
+        leaveRosterScreen();
 
         if (displayPanel == null) {
             return;
         }
 
-        displayTitleLabel.setText("Choose Quick Play Difficulty");
+        displayTitleLabel.setText("Quick Play");
         displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(30, 30, 30, 30));
-
-        JLabel intro = new JLabel(
-                "<html><center>Pick a quick play match. "
-                        + getMatchModeHelpText()
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(16, (int) (18 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(35, 35, 35));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        JPanel choices = new JPanel(new GridLayout(1, 3, 24, 24));
-        choices.setOpaque(false);
-        choices.add(buildMatchChoicePanel("Easy", "Easy AI", "Full card pool"));
-        choices.add(buildMatchChoicePanel("Medium", "Medium AI", "3.0+ card pool"));
-        choices.add(buildMatchChoicePanel("Hard", "Hard AI", "5.0+ card pool"));
-
-        wrapper.add(choices, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        displayPanel.setLayout(new BorderLayout());
+        String subtitle = shouldUsePlayableMatches()
+                ? "Choose a difficulty to start a match with your active deck."
+                : "Choose a difficulty to simulate a match with your active deck.";
+        displayPanel.add(new QuickPlayMenu(subtitle, getMatchModeHelpText(),
+                buildMatchPoster("Easy", "Easy AI  ·  Full card pool", "easy.png"),
+                buildMatchPoster("Medium", "Medium AI  ·  3.0+ card pool", "medium.png"),
+                buildMatchPoster("Hard", "Hard AI  ·  5.0+ card pool", "hard.png")), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private JPanel buildMatchChoicePanel(String difficulty, String cpuAiText, String cpuDeckText) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBackground(new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(16, 16, 16, 16)
-        ));
+    private CampaignMatchPoster buildMatchPoster(String difficulty, String opponent, String illustration) {
+        JButton button = makeDashboardButton(getMatchActionVerb() + " " + difficulty);
+        button.addActionListener(e -> playCampaignMatchFromUI(difficulty));
+        return new CampaignMatchPoster(difficulty, opponent, "files/quick-play/" + illustration,
+                campaign.getMatchWinRewardPC(difficulty), campaign.getMatchLossRewardPC(difficulty), button);
+    }
 
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + difficulty + " Match</b><br><br>"
-                        + "CPU: " + cpuAiText + "<br>"
-                        + "Deck: " + cpuDeckText + "<br><br>"
-                        + "Win: " + CampaignMode.formatPC(campaign.getMatchWinRewardPC(difficulty)) + "<br>"
-                        + "Loss: " + CampaignMode.formatPC(campaign.getMatchLossRewardPC(difficulty))
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (17 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton playButton = makeDashboardButton(getMatchActionVerb() + " " + difficulty);
-        playButton.addActionListener(e -> playCampaignMatchFromUI(difficulty));
-        panel.add(playButton, BorderLayout.SOUTH);
-
-        return panel;
+    private boolean showingMenu(Class<? extends JPanel> menu) {
+        return displayPanel != null && displayPanel.getComponentCount() == 1
+                && menu.isInstance(displayPanel.getComponent(0));
     }
 
     private boolean shouldUsePlayableMatches() {
@@ -933,31 +1142,17 @@ public class RunCampaignMode implements Runnable {
                 : "Sim/Test Mode is now OFF. Campaign Mode will launch playable matches from the Campaign Clash board.";
         showShortDialog("Campaign Mode", modeText, false);
 
-        if (displayTitleLabel != null && "Choose Quick Play Difficulty".equals(displayTitleLabel.getText())) {
+        if (showingMenu(QuickPlayMenu.class)) {
             displayMatchOptionsDashboard();
+        } else if (showingMenu(LeagueMenu.class)) {
+            displayLeagueDashboard();
         }
     }
 
     private JButton makeDashboardButton(String text) {
-        JButton button = new JButton(text);
-        button.setFocusPainted(false);
-        button.setContentAreaFilled(false);
-        button.setBorderPainted(false);
-        button.setOpaque(false);
-        button.setForeground(new Color(222, 162, 6));
-        button.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        button.setHorizontalTextPosition(SwingConstants.CENTER);
-        button.setPreferredSize(new Dimension(
+        JButton button = MatchedWalnutArt.action(text,
                 Math.max(190, (int) (220 * (cardSize / 275.0))),
-                Math.max(58, (int) (70 * (cardSize / 275.0)))
-        ));
-
-        if (buttonIcon != null) {
-            button.setIcon(buttonIcon);
-            button.setRolloverIcon(buttonHoverIcon);
-            button.setPressedIcon(buttonClickedIcon);
-        }
-
+                Math.max(58, (int) (70 * (cardSize / 275.0))));
         button.addActionListener(e -> playButtonSound());
         return button;
     }
@@ -1002,16 +1197,42 @@ public class RunCampaignMode implements Runnable {
         frame.requestFocusInWindow();
     }
 
-    private void showPlayableLaunchFailure(String title, String message, Runnable fallback) {
-        restoreCampaignWindowAfterPlayableMatch();
-        setActionButtonsEnabled(true);
-        showShortDialog(title, message, true);
-        if (fallback != null) {
-            fallback.run();
+    private void returnFromPlayableMatch(Runnable showResult) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> returnFromPlayableMatch(showResult));
+            return;
+        }
+        if (embeddedMode) {
+            // Build the paper offscreen, then replace the table with the finished layout.
+            try {
+                showResult.run();
+            } finally {
+                restoreCampaignWindowAfterPlayableMatch();
+            }
+        } else {
+            restoreCampaignWindowAfterPlayableMatch();
+            showResult.run();
         }
     }
 
     private void playCampaignMatchFromUI(String difficulty) {
+        if (campaign == null || campaign.getPlayer() == null) {
+            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
+            return;
+        }
+
+        if (campaign.getActiveDeckSize() < campaign.getActiveDeckMaxSize()) {
+            showShortDialog(
+                    "Active Deck Not Ready",
+                    "Your active deck needs " + campaign.getActiveDeckMaxSize()
+                            + " cards before you can play a match.\nCurrent active deck: "
+                            + campaign.getActiveDeckSize() + "/" + campaign.getActiveDeckMaxSize()
+                            + "\nOpen more packs first or complete your custom deck.",
+                    true
+            );
+            return;
+        }
+
         if (shouldUsePlayableMatches()) {
             playPlayableMatchFromUI(difficulty);
         } else {
@@ -1020,32 +1241,6 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void playPlayableMatchFromUI(final String difficulty) {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
-        if (campaignMatchLauncher == null) {
-            showShortDialog(
-                    "Playable Match Unavailable",
-                    "Playable matches require Campaign Mode to be launched from the main Campaign Clash shell.\n"
-                            + "Use Sim/Test Mode for now, or launch Campaign Mode from the main Campaign Clash home screen.",
-                    true
-            );
-            return;
-        }
-
-        if (campaign.getActiveDeckSize() < campaign.getActiveDeckMaxSize()) {
-            showShortDialog(
-                    "Active Deck Not Ready",
-                    "Your active deck needs " + campaign.getActiveDeckMaxSize()
-                            + " Presidents before you can play a match.\nCurrent active deck: "
-                            + campaign.getActiveDeckSize() + "/" + campaign.getActiveDeckMaxSize()
-                            + "\nOpen more packs first or complete your custom deck.",
-                    true
-            );
-            return;
-        }
-
         final CampaignMatchConfig config = campaign.buildQuickMatchConfig(difficulty, true);
         String validationError = config.getValidationError();
         if (validationError != null && !validationError.isEmpty()) {
@@ -1053,411 +1248,222 @@ public class RunCampaignMode implements Runnable {
             return;
         }
 
-        setActionButtonsEnabled(false);
-
-        OperationResult pendingResult = captureBooleanOutput(() -> campaign.beginPendingPlayableMatch(config));
-        appendLog(pendingResult.output);
-        if (!pendingResult.success) {
-            setActionButtonsEnabled(true);
-            displayMatchOptionsDashboard();
-            showShortDialog(
-                    "Playable Match Error",
-                    "Could not save the pending playable match. The match was not launched.",
-                    true
-            );
-            return;
-        }
-
-        appendLog("\nLaunching playable " + difficulty + " campaign match...\n");
-        displayPlayableMatchInProgress(config);
-        hideCampaignWindowForPlayableMatch();
-
-        try {
-            campaignMatchLauncher.launchCampaignMatch(config, new CampaignMatchCallback() {
-                @Override
-                public void onCampaignMatchComplete(final CampaignMatchResult result) {
-                    SwingUtilities.invokeLater(new Runnable() {
-                        @Override
-                        public void run() {
-                            restoreCampaignWindowAfterPlayableMatch();
-                            handlePlayableQuickMatchResult(difficulty, result);
-                        }
-                    });
-                }
-            });
-        } catch (Exception ex) {
-            OperationResult clearResult = captureBooleanOutput(() -> campaign.clearPendingPlayableMatch());
-            appendLog(clearResult.output);
-            showPlayableLaunchFailure(
-                    "Playable Match Error",
-                    "Could not launch playable match:\n" + ex.getMessage(),
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            displayMatchOptionsDashboard();
-                        }
-                    }
-            );
-        }
+        launchPlayableMatch(config, "match", "Playable Match Error",
+                this::displayMatchOptionsDashboard, result -> handlePlayableQuickMatchResult(difficulty, result));
     }
 
     private void handlePlayableQuickMatchResult(String difficulty, CampaignMatchResult result) {
-        OperationResult applyResult = captureBooleanOutput(() -> campaign.applyQuickMatchResult(difficulty, result));
-        appendLog(applyResult.output);
+        OperationResult applyResult = captureMatch(() -> campaign.applyQuickMatchResult(difficulty, result));
         refreshDashboard();
-        displayMatchResult(difficulty, applyResult.output);
+        displayMatchEdition(applyResult, this::displayMatchOptionsDashboard);
         setActionButtonsEnabled(true);
     }
 
     private void playSimulatedMatchFromUI(String difficulty) {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
-
-        if (campaign.getActiveDeckSize() < campaign.getActiveDeckMaxSize()) {
-            showShortDialog(
-                    "Active Deck Not Ready",
-                    "Your active deck needs " + campaign.getActiveDeckMaxSize()
-                            + " Presidents before you can play a match.\nCurrent active deck: "
-                            + campaign.getActiveDeckSize() + "/" + campaign.getActiveDeckMaxSize()
-                            + "\nOpen more packs first or complete your custom deck.",
-                    true
-            );
-            return;
-        }
-
         setActionButtonsEnabled(false);
-        appendLog("\nSimulating " + difficulty + " campaign match...\n");
-        displayMatchInProgress(difficulty);
+        displayMatchProgress(difficulty + " Match", "Simulating " + difficulty + " match...");
 
-        SwingWorker<OperationResult, Void> worker = new SwingWorker<OperationResult, Void>() {
+        simulateMatch(() -> {
+            campaign.playSimulatedMatch(difficulty);
+            return true;
+        }, this::displayMatchOptionsDashboard,
+                "Simulation Error", "Could not simulate match");
+    }
+
+    private void displayMatchProgress(String title, String message) {
+        leaveRosterScreen();
+        if (displayPanel == null) {
+            return;
+        }
+        displayTitleLabel.setText(title);
+        displayPanel.removeAll();
+        displayPanel.setLayout(new BorderLayout());
+        displayPanel.add(makeCenteredDisplayMessage(message), BorderLayout.CENTER);
+        updateDisplayPanel();
+    }
+
+    private void launchPlayableMatch(CampaignMatchConfig config, String matchKind, String errorTitle,
+            Runnable returnToMode, CampaignMatchCallback callback) {
+        setActionButtonsEnabled(false);
+        OperationResult pending = captureBooleanOutput(() -> campaign.beginPendingPlayableMatch(config));
+        if (!pending.success) {
+            setActionButtonsEnabled(true);
+            returnToMode.run();
+            showShortDialog(errorTitle, "Could not save the pending " + matchKind + ". The match was not launched.", true);
+            return;
+        }
+
+        playableBefore = new MatchEdition.Before(campaign);
+        displayMatchProgress(config.getMatchTitle(), "Launching playable " + matchKind
+                + "...\nFinish the match on the Campaign Clash board to return here.");
+        hideCampaignWindowForPlayableMatch();
+        try {
+            campaignMatchLauncher.launchCampaignMatch(config, result ->
+                    returnFromPlayableMatch(() -> callback.onCampaignMatchComplete(result)));
+        } catch (Exception ex) {
+            playableBefore = null;
+            captureBooleanOutput(() -> campaign.clearPendingPlayableMatch());
+            restoreCampaignWindowAfterPlayableMatch();
+            setActionButtonsEnabled(true);
+            showShortDialog(errorTitle, "Could not launch playable " + matchKind + ":\n" + ex.getMessage(), true);
+            returnToMode.run();
+        }
+    }
+
+    private void simulateMatch(BooleanOperation simulation, Runnable returnToMode,
+            String errorTitle, String errorMessage) {
+        new SwingWorker<OperationResult, Void>() {
             @Override
             protected OperationResult doInBackground() {
-                return captureVoidOutput(() -> campaign.playSimulatedMatch(difficulty));
+                return captureMatch(simulation);
             }
 
             @Override
             protected void done() {
                 try {
                     OperationResult result = get();
-                    appendLog(result.output);
                     refreshDashboard();
-                    displayMatchResult(difficulty, result.output);
+                    displayMatchEdition(result, returnToMode);
                 } catch (Exception ex) {
-                    showShortDialog("Simulation Error", "Could not simulate match:\n" + ex.getMessage(), true);
+                    showShortDialog(errorTitle, errorMessage + ":\n" + ex.getMessage(), true);
                 } finally {
                     setActionButtonsEnabled(true);
                 }
             }
-        };
-        worker.execute();
+        }.execute();
     }
 
-    private void displayPlayableMatchInProgress(CampaignMatchConfig config) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+    private OperationResult captureMatch(BooleanOperation settle) {
+        MatchEdition.Before before = playableBefore != null ? playableBefore : new MatchEdition.Before(campaign);
+        campaign.takeSettledMatch();
+        OperationResult outcome = captureBooleanOutput(settle);
+        CampaignMatchResult settled = campaign.takeSettledMatch();
+        MatchEdition published = campaign.takeSettledEdition();
+        if (settled != null) outcome.edition = published == null ? new MatchEdition(campaign, before, settled) : published;
+        if (!campaign.hasUnsettledResult()) playableBefore = null;
+        return outcome;
+    }
 
-        if (displayPanel == null) {
+    private JButton newspaperAction(String label, Runnable run) {
+        JButton button = makeDashboardButton(label);
+        button.addActionListener(e -> run.run());
+        return button;
+    }
+
+    private void displayMatchEdition(OperationResult outcome, Runnable returnToMode) {
+        if (campaign.hasUnsettledResult()) {
+            displaySaveRetry(returnToMode);
             return;
         }
-
-        String title = config == null ? "Playable Match" : config.getMatchTitle();
-        displayTitleLabel.setText(title);
+        MatchEdition edition = outcome.edition;
+        if (edition == null) {
+            returnToMode.run();
+            showShortDialog("Match result", outcome.output.trim().isEmpty()
+                    ? "No completed result was recorded." : outcome.output.trim(), true);
+            return;
+        }
+        CampaignMatchConfig config = edition.config;
+        JButton back, next = null, extra = null;
+        CampaignMode owner = campaign;
+        long reveal = owner.getPackRevealId();
+        // A tournament reward view takes ownership of these existing offers without rolling again.
+        final boolean[] viewingRewards = { false };
+        CampaignTournamentFinish finish = config.isTournamentMatch() ? owner.getPendingTournamentFinish() : null;
+        boolean leagueFinished = config.isLeagueMatch() && hasCompletedLeagueSeason();
+        if (finish != null) {
+            back = newspaperAction("View Tournament Results", () -> displayTournamentFinish(finish));
+        } else if (config.isTournamentMatch()) {
+            CampaignTournament tournament = owner.getTournamentById(config.getTournamentId());
+            int round = config.getTournamentRound();
+            back = newspaperAction("Back to Tournaments", returnToMode);
+            List<CampaignMode.OpenedPack> rewards = owner.getOpenedPacks();
+            if (edition.result.didPlayerWin() && round < 3) {
+                next = newspaperAction(round == 2 ? "Play Final" : "Play Round 2",
+                        () -> playTournamentRoundFromUI(tournament, round + 1));
+                if (!rewards.isEmpty()) {
+                    extra = newspaperAction("View Rewards", () -> {
+                        viewingRewards[0] = true;
+                        showPackOpenings(rewards, null, null, tournament,
+                                () -> displayTournamentRunDashboard(tournament, owner.getNextTournamentRound()));
+                    });
+                }
+            }
+        } else if (leagueFinished) {
+            back = newspaperAction("View Season Review", this::displayLeagueReview);
+        } else if (config.isLeagueMatch()) {
+            CampaignLeagueSeason season = campaign.getActiveLeagueSeason();
+            back = newspaperAction("Back to League", returnToMode);
+            next = newspaperAction("Play Game " + season.getNextGameNumber(), () -> playLeagueGameFromUI(null));
+        } else {
+            back = newspaperAction("Back to Quick Play",returnToMode);
+            next = newspaperAction("Play Again",() -> playCampaignMatchFromUI(config.getDifficulty()));
+        }
+        JButton more = edition.objectives.size() <= 5 ? null : makeDashboardButton("More objectives");
+        CampaignNewspaper paper = new CampaignNewspaper(edition,imageCache,this::findResource,back,next,more,extra);
+        paper.putClientProperty(FINISH_FOLLOWS, finish != null || leagueFinished);
+        if (config.isTournamentMatch() && finish == null) {
+            paper.addHierarchyListener(e -> {
+                if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.PARENT_CHANGED)!=0
+                        && paper.getParent()==null && !viewingRewards[0] && owner.getPackRevealId()==reveal)
+                    owner.discardPackReveal();
+            });
+        }
+        leaveRosterScreen();
         displayPanel.removeAll();
+        displayTitleLabel.setText("The Campaign Chronicle");
         displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-        displayPanel.add(makeCenteredDisplayMessage(
-                "Launching playable match...\nFinish the match on the Campaign Clash board to return here."
-        ), BorderLayout.CENTER);
+        displayPanel.add(paper,BorderLayout.CENTER);
         updateDisplayPanel();
     }
-
-    private void displayMatchInProgress(String difficulty) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText(difficulty + " Match");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-        displayPanel.add(makeCenteredDisplayMessage("Simulating " + difficulty + " match..."), BorderLayout.CENTER);
-        updateDisplayPanel();
-    }
-
-    private void displayMatchResult(String difficulty, String output) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText(difficulty + " Match Result");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(12, 12));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JTextArea resultArea = new JTextArea(output == null || output.trim().isEmpty()
-                ? "Match simulated."
-                : output.trim());
-        resultArea.setEditable(false);
-        resultArea.setLineWrap(true);
-        resultArea.setWrapStyleWord(true);
-        resultArea.setFont(new Font("Monospaced", Font.PLAIN,
-                Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        resultArea.setBackground(new Color(255, 253, 245));
-        resultArea.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 1),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-
-        displayPanel.add(resultArea, BorderLayout.CENTER);
-        updateDisplayPanel();
-    }
-
 
     private void displayLeagueDashboard() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+        selectCampaignSection(CampaignSection.LEAGUE);
+        leaveRosterScreen();
 
         if (displayPanel == null) {
             return;
         }
 
-        displayTitleLabel.setText("League Mode");
+        displayTitleLabel.setText("League");
         displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(18, 18));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(26, 28, 28, 28));
-
-        CampaignPlayer player = campaign == null ? null : campaign.getPlayer();
-        CampaignLeagueDivision currentDivision = campaign == null ? null : campaign.getCurrentLeagueDivision();
-        CampaignLeagueDivision nextDivision = campaign == null ? null : campaign.getNextLeagueDivision();
+        displayPanel.setLayout(new BorderLayout());
         CampaignLeagueSeason season = campaign == null ? null : campaign.getActiveLeagueSeason();
-        CampaignLeagueDivision seasonDivision = campaign == null ? null : campaign.getActiveLeagueSeasonDivision();
-
-        JLabel intro = new JLabel(
-                "<html><center><b>League Mode</b><br>"
-                        + "A 10-game playable season using your full owned collection. "
-                        + "You are placed in the highest league your collection qualifies for."
-                        + "<br>CPU decks use the broad 1.0+ pool; division difficulty controls the challenge."
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(16, (int) (18 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(20, 35, 65));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        JPanel center = new JPanel(new GridLayout(1, 2, 22, 0));
-        center.setOpaque(false);
-        center.add(buildLeagueStatusPanel(player, currentDivision, nextDivision));
-        center.add(buildLeagueSeasonPanel(season, seasonDivision));
-        wrapper.add(center, BorderLayout.CENTER);
-
-        JPanel buttons = new JPanel(new GridLayout(1, 4, 16, 0));
-        buttons.setOpaque(false);
-        buttons.setBorder(new EmptyBorder(16, 0, 0, 0));
+        CampaignLeagueDivision currentDivision = campaign == null ? null : campaign.getCurrentLeagueDivision();
 
         JButton primaryButton;
-        if (season != null && season.isCompleted()) {
-            primaryButton = makeDashboardButton(season.isRewardClaimed() ? "Season Complete" : "Claim Reward");
-            primaryButton.setEnabled(!season.isRewardClaimed());
-            primaryButton.addActionListener(e -> claimLeagueRewardFromUI());
+        if (hasCompletedLeagueSeason()) {
+            displayLeagueReview();
+            return;
         } else if (season != null) {
             primaryButton = makeDashboardButton(getMatchActionVerb() + " Next Game");
-            primaryButton.addActionListener(e -> playLeagueGameFromUI());
+            primaryButton.addActionListener(e -> playLeagueGameFromUI(null));
         } else {
             primaryButton = makeDashboardButton(getMatchActionVerb() + " Game 1");
             primaryButton.setEnabled(currentDivision != null);
-            primaryButton.addActionListener(e -> playLeagueGameFromUI());
+            primaryButton.addActionListener(e -> playLeagueGameFromUI(null));
         }
 
-        JButton divisionsButton = makeDashboardButton("Divisions");
-        divisionsButton.addActionListener(e -> displayLeagueDivisions());
-        JButton recordsButton = makeDashboardButton("Records");
-        recordsButton.addActionListener(e -> displayLeagueRecords());
-        JButton collectionButton = makeDashboardButton("Collection");
-        collectionButton.addActionListener(e -> displayCollectionCards());
-
-        buttons.add(primaryButton);
-        buttons.add(divisionsButton);
-        buttons.add(recordsButton);
-        buttons.add(collectionButton);
-        wrapper.add(buttons, BorderLayout.SOUTH);
-
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        LeaguePlacementPage placement = new LeaguePlacementPage(campaign,
+                leagueLink("Divisions", this::displayLeagueDivisions),
+                leagueLink("Records", this::displayLeagueRecords),
+                leagueLink("Collection", this::displayCollectionCards));
+        displayPanel.add(new LeagueMenu(placement, new LeagueSeasonPage(campaign, primaryButton)), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private JPanel buildLeagueStatusPanel(
-            CampaignPlayer player, CampaignLeagueDivision currentDivision, CampaignLeagueDivision nextDivision
-    ) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBackground(new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(18, 18, 18, 18)
-        ));
-
-        int collectionSize = player == null ? 0 : player.getCollectionSize();
-        String currentText = currentDivision == null
-                ? "Locked"
-                : currentDivision.getDisplayName();
-        String nextText;
-        if (nextDivision == null) {
-            nextText = currentDivision == null ? "Need 25 cards to unlock Local League" : "Top league reached";
-        } else {
-            int needed = Math.max(0, nextDivision.getMinimumCollectionSize() - collectionSize);
-            nextText = nextDivision.getDisplayName() + " at " + nextDivision.getMinimumCollectionSize()
-                    + " cards (need " + needed + ")";
-        }
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>Your League Placement</b><br><br>"
-                        + "Collection: <b>" + collectionSize + " cards</b><br>"
-                        + "Current League: <b>" + escapeHtml(currentText) + "</b><br>"
-                        + "Next League: " + escapeHtml(nextText) + "<br><br>"
-                        + "You cannot farm lower leagues. Once your collection grows, "
-                        + "your next season moves up automatically."
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-        return panel;
+    private JButton leagueLink(String caption, Runnable open) {
+        JButton link = makeDashboardButton(caption);
+        link.addActionListener(e -> open.run());
+        return link;
     }
 
-    private JPanel buildLeagueSeasonPanel(CampaignLeagueSeason season, CampaignLeagueDivision division) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBackground(new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(18, 18, 18, 18)
-        ));
-
-        String html;
-        if (season == null || division == null) {
-            html = "<html><center>"
-                    + "<b>No Active Season</b><br><br>"
-                    + "Click " + escapeHtml(getMatchActionVerb()) + " Game 1 to start a 10-game League season.<br>"
-                    + "The season division locks when the first game launches.<br>"
-                    + "Final reward packs unlock at 3, 6, and 9 wins."
-                    + "</center></html>";
-        } else {
-            CampaignLeagueDivision.RewardTier currentTier = campaign.getLeagueSeasonRewardTier(season, division);
-            CampaignLeagueDivision.RewardTier nextTier = division.getNextRewardTierForWins(season.getWins());
-            String currentReward = currentTier == null
-                    ? "No final pack yet"
-                    : currentTier.getPackName(division);
-            String nextReward = nextTier == null
-                    ? "Top reward tier reached"
-                    : nextTier.getWinsRequired() + "+ wins: " + nextTier.getPackName(division);
-            String status = season.isCompleted()
-                    ? (season.isRewardClaimed() ? "Completed / Reward Claimed" : "Completed / Reward Ready")
-                    : "In Progress";
-
-            html = "<html><center>"
-                    + "<b>Active Season</b><br><br>"
-                    + escapeHtml(division.getDisplayName()) + "<br>"
-                    + "Status: <b>" + escapeHtml(status) + "</b><br>"
-                    + "Record: <b>" + season.getRecordText() + "</b> | Games: "
-                    + season.getProgressText() + "<br>"
-                    + "Difficulty: " + escapeHtml(division.getDifficulty())
-                    + " | CPU: " + escapeHtml(campaign.getLeagueCpuDeckDescription(division)) + "<br>"
-                    + "Game Rewards: " + CampaignMode.formatPC(division.getWinRewardPC()) + " win / "
-                    + CampaignMode.formatPC(division.getLossRewardPC()) + " loss<br><br>"
-                    + "Current Final Reward: <b>" + escapeHtml(currentReward) + "</b><br>"
-                    + "Next Reward: " + escapeHtml(nextReward) + "<br>"
-                    + "Last Result: " + escapeHtml(season.getLastResult())
-                    + "</center></html>";
-        }
-
-        JLabel details = new JLabel(html, SwingConstants.CENTER);
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-        return panel;
-    }
-
-    private void startLeagueSeasonFromUI() {
+    private void playLeagueGameFromUI(CampaignLeagueDivision trophyDivision) {
         if (campaign == null || campaign.getPlayer() == null) {
             showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
             return;
         }
-        if (!campaign.canStartLeagueSeason()) {
-            showShortDialog("League Unavailable", campaign.getLeagueStatusText(), true);
-            return;
-        }
-
-        OperationResult result = captureBooleanOutput(() -> campaign.startLeagueSeason());
-        appendLog(result.output);
-        refreshDashboard();
-        if (!result.success) {
-            showShortDialog("League Error", result.output == null ? "Could not start season." : result.output.trim(), true);
-            return;
-        }
-        displayLeagueDashboard();
-    }
-
-    private boolean ensureLeagueSeasonStartedForNextGame() {
-        CampaignLeagueSeason season = campaign == null ? null : campaign.getActiveLeagueSeason();
-        if (season != null) {
-            return true;
-        }
-
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return false;
-        }
-        if (!campaign.canStartLeagueSeason()) {
-            showShortDialog("League Unavailable", campaign.getLeagueStatusText(), true);
-            return false;
-        }
-
-        OperationResult result = captureBooleanOutput(() -> campaign.startLeagueSeason());
-        appendLog(result.output);
-        refreshDashboard();
-        if (!result.success) {
-            showShortDialog(
-                    "League Error",
-                    result.output == null || result.output.trim().isEmpty()
-                            ? "Could not start League season."
-                            : result.output.trim(),
-                    true
-            );
-            return false;
-        }
-        return true;
-    }
-
-    private void playLeagueGameFromUI() {
-        if (shouldUsePlayableMatches()) {
-            playPlayableLeagueGameFromUI();
-        } else {
-            playSimulatedLeagueGameFromUI();
-        }
-    }
-
-    private void playPlayableLeagueGameFromUI() {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
-        if (campaignMatchLauncher == null) {
+        boolean playable = shouldUsePlayableMatches();
+        if (playable && campaignMatchLauncher == null) {
             showShortDialog(
                     "Playable Match Unavailable",
                     "Playable league games require Campaign Mode to be launched from the main Campaign Clash shell.\n"
@@ -1466,216 +1472,88 @@ public class RunCampaignMode implements Runnable {
             );
             return;
         }
-        if (!ensureLeagueSeasonStartedForNextGame()) {
-            return;
+        if (trophyDivision != null || !campaign.hasActiveLeagueSeason()) {
+            OperationResult result = captureBooleanOutput(() -> trophyDivision == null
+                    ? campaign.startLeagueSeason() : campaign.startLeagueTrophyRun(trophyDivision));
+            refreshDashboard();
+            if (!result.success) {
+                displayLeagueDashboard();
+                showShortDialog("League Unavailable", result.output == null || result.output.trim().isEmpty()
+                        ? "Could not start League season." : result.output.trim(), true);
+                return;
+            }
         }
         if (campaign.getActiveLeagueSeason().isCompleted()) {
             showShortDialog("Season Complete", "Claim your League reward before starting another season.", false);
             return;
         }
+        if (playable) {
+            playPlayableLeagueGameFromUI();
+        } else {
+            playSimulatedLeagueGameFromUI();
+        }
+    }
 
+    private void playPlayableLeagueGameFromUI() {
         final CampaignMatchConfig config;
         try {
             config = campaign.buildLeagueMatchConfig(true);
         } catch (Exception ex) {
+            displayLeagueDashboard();
             showShortDialog("League Error", "Could not build league game:\n" + ex.getMessage(), true);
             return;
         }
 
         String validationError = config.getValidationError();
         if (validationError != null && !validationError.isEmpty()) {
+            displayLeagueDashboard();
             showShortDialog("Playable League Error", validationError, true);
             return;
         }
 
-        setActionButtonsEnabled(false);
-        OperationResult pendingResult = captureBooleanOutput(() -> campaign.beginPendingPlayableMatch(config));
-        appendLog(pendingResult.output);
-        if (!pendingResult.success) {
-            setActionButtonsEnabled(true);
-            displayLeagueDashboard();
-            showShortDialog(
-                    "Playable League Error",
-                    "Could not save the pending league game. The game was not launched.",
-                    true
-            );
-            return;
-        }
-
-        appendLog("\nLaunching playable " + config.getMatchTitle() + "...\n");
-        displayPlayableLeagueGameInProgress(config);
-        hideCampaignWindowForPlayableMatch();
-
-        try {
-            campaignMatchLauncher.launchCampaignMatch(config, new CampaignMatchCallback() {
-                @Override
-                public void onCampaignMatchComplete(final CampaignMatchResult result) {
-                    SwingUtilities.invokeLater(new Runnable() {
-                        @Override
-                        public void run() {
-                            restoreCampaignWindowAfterPlayableMatch();
-                            handlePlayableLeagueGameResult(result);
-                        }
-                    });
-                }
-            });
-        } catch (Exception ex) {
-            OperationResult clearResult = captureBooleanOutput(() -> campaign.clearPendingPlayableMatch());
-            appendLog(clearResult.output);
-            showPlayableLaunchFailure(
-                    "Playable League Error",
-                    "Could not launch playable league game:\n" + ex.getMessage(),
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            displayLeagueDashboard();
-                        }
-                    }
-            );
-        }
+        launchPlayableMatch(config, "League game", "Playable League Error",
+                this::displayLeagueDashboard, this::handlePlayableLeagueGameResult);
     }
 
     private void handlePlayableLeagueGameResult(CampaignMatchResult result) {
-        OperationResult applyResult = captureBooleanOutput(() -> campaign.applyLeagueMatchResult(result));
-        appendLog(applyResult.output);
+        OperationResult applyResult = captureMatch(() -> campaign.applyLeagueMatchResult(result));
         refreshDashboard();
-        displayLeagueGameResult(applyResult.output);
+        displayMatchEdition(applyResult, this::displayLeagueDashboard);
         setActionButtonsEnabled(true);
     }
 
     private void playSimulatedLeagueGameFromUI() {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
-        if (!ensureLeagueSeasonStartedForNextGame()) {
-            return;
-        }
-        if (campaign.getActiveLeagueSeason().isCompleted()) {
-            showShortDialog("Season Complete", "Claim your League reward before starting another season.", false);
-            return;
-        }
-
         setActionButtonsEnabled(false);
-        appendLog("\nSimulating League game...\n");
-        displayLeagueGameInProgress();
+        displayMatchProgress("League Game", "Playing League game...");
 
-        SwingWorker<OperationResult, Void> worker = new SwingWorker<OperationResult, Void>() {
-            @Override
-            protected OperationResult doInBackground() {
-                return captureBooleanOutput(() -> campaign.playLeagueGame(false));
-            }
-
-            @Override
-            protected void done() {
-                try {
-                    OperationResult result = get();
-                    appendLog(result.output);
-                    refreshDashboard();
-                    displayLeagueGameResult(result.output);
-                } catch (Exception ex) {
-                    showShortDialog("League Error", "Could not run League game:\n" + ex.getMessage(), true);
-                } finally {
-                    setActionButtonsEnabled(true);
-                }
-            }
-        };
-        worker.execute();
+        simulateMatch(() -> campaign.playLeagueGame(false), this::displayLeagueDashboard,
+                "League Error", "Could not run League game");
     }
 
-    private void displayPlayableLeagueGameInProgress(CampaignMatchConfig config) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+    private boolean hasCompletedLeagueSeason() {
+        CampaignLeagueSeason season = campaign == null ? null : campaign.getActiveLeagueSeason();
+        return season != null && season.isCompleted();
+    }
 
-        if (displayPanel == null) {
-            return;
-        }
+    private void displayLeagueReview() {
+        CampaignLeagueSeason season = campaign.getActiveLeagueSeason();
+        CampaignLeagueDivision division = campaign.getActiveLeagueSeasonDivision();
+        if (season == null || division == null) return;
+        selectCampaignSection(CampaignSection.LEAGUE);
+        boolean earnedPack = campaign.getLeagueSeasonRewardTier(season, division) != null;
+        JButton claim = newspaperAction(earnedPack ? "Claim & Open Pack" : "Back to League", () -> {
+            if (campaign.getActiveLeagueSeason() == season) claimLeagueRewardFromUI();
+        });
+        displayFinishReview("League Season Review", CampaignFinishReview.league(
+                season, division, season.getGameScores(), season.getEarnedPC(), claim));
+    }
 
-        String title = config == null ? "Playable League Game" : config.getMatchTitle();
+    private void displayFinishReview(String title, CampaignFinishReview review) {
+        leaveRosterScreen();
         displayTitleLabel.setText(title);
         displayPanel.removeAll();
         displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-        displayPanel.add(makeCenteredDisplayMessage(
-                "Launching playable League game...\nFinish the match on the Campaign Clash board to return here."
-        ), BorderLayout.CENTER);
-        updateDisplayPanel();
-    }
-
-    private void displayLeagueGameInProgress() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText("League Game");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-        displayPanel.add(makeCenteredDisplayMessage("Playing League game..."), BorderLayout.CENTER);
-        updateDisplayPanel();
-    }
-
-    private void displayLeagueGameResult(String output) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText("League Game Result");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(12, 12));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel resultPanel = new JPanel(new BorderLayout(12, 12));
-        resultPanel.setBackground(new Color(255, 253, 245));
-        resultPanel.setBorder(new EmptyBorder(18, 18, 18, 18));
-
-        JTextArea resultArea = new JTextArea(output == null || output.trim().isEmpty()
-                ? "League game completed."
-                : output.trim());
-        resultArea.setEditable(false);
-        resultArea.setLineWrap(true);
-        resultArea.setWrapStyleWord(true);
-        resultArea.setFont(new Font("Monospaced", Font.PLAIN,
-                Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        resultArea.setBackground(new Color(255, 253, 245));
-        resultArea.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 1),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-        resultPanel.add(resultArea, BorderLayout.CENTER);
-
-        CampaignLeagueSeason season = campaign == null ? null : campaign.getActiveLeagueSeason();
-        boolean completed = season != null && season.isCompleted();
-
-        JPanel followUpButtons = new JPanel(new GridLayout(1, 2, 18, 0));
-        followUpButtons.setOpaque(false);
-        followUpButtons.setBorder(new EmptyBorder(4, 0, 0, 0));
-
-        JButton primaryButton = makeDashboardButton(completed ? "Claim Reward" : getMatchActionVerb() + " Next Game");
-        primaryButton.addActionListener(e -> {
-            CampaignLeagueSeason activeSeason = campaign == null ? null : campaign.getActiveLeagueSeason();
-            if (activeSeason != null && activeSeason.isCompleted()) {
-                claimLeagueRewardFromUI();
-            } else {
-                playLeagueGameFromUI();
-            }
-        });
-        JButton backButton = makeDashboardButton("Back to League");
-        backButton.addActionListener(e -> displayLeagueDashboard());
-        followUpButtons.add(primaryButton);
-        followUpButtons.add(backButton);
-        resultPanel.add(followUpButtons, BorderLayout.SOUTH);
-
-        displayPanel.add(resultPanel, BorderLayout.CENTER);
+        displayPanel.add(review, BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
@@ -1696,309 +1574,46 @@ public class RunCampaignMode implements Runnable {
         }
 
         OperationResult result = captureBooleanOutput(() -> campaign.claimLeagueSeasonReward());
-        appendLog(result.output);
         refreshDashboard();
         if (!result.success) {
+            displayLeagueReview();
             showShortDialog("League Reward Error", result.output == null ? "Could not claim reward." : result.output.trim(), true);
             return;
         }
-        displayLeagueRewardResult(result.output);
-    }
-
-    private void displayLeagueRewardResult(String output) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText("League Season Reward");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(12, 12));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel resultPanel = new JPanel(new BorderLayout(12, 12));
-        resultPanel.setBackground(new Color(255, 253, 245));
-        resultPanel.setBorder(new EmptyBorder(18, 18, 18, 18));
-
-        List<President> pulledCards = extractPresidentsFromPackOutput(output);
-        if (!pulledCards.isEmpty()) {
-            int imageWidth = getPackResultCardImageWidth();
-            int columns = getPackResultColumnCount(imageWidth, pulledCards.size());
-            JPanel cardGrid = new JPanel(new GridLayout(0, columns, 20, 20));
-            cardGrid.setBackground(new Color(255, 253, 245));
-            cardGrid.setBorder(new EmptyBorder(8, 0, 10, 0));
-
-            for (President president : pulledCards) {
-                cardGrid.add(buildPresidentCardPanel(president, imageWidth));
-            }
-            resultPanel.add(cardGrid, BorderLayout.NORTH);
-        }
-
-        JTextArea resultArea = new JTextArea(output == null || output.trim().isEmpty()
-                ? "League reward claimed."
-                : output.trim());
-        resultArea.setEditable(false);
-        resultArea.setLineWrap(true);
-        resultArea.setWrapStyleWord(true);
-        resultArea.setFont(new Font("Monospaced", Font.PLAIN,
-                Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        resultArea.setBackground(new Color(255, 253, 245));
-        resultArea.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 1),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-        resultPanel.add(resultArea, BorderLayout.CENTER);
-
-        JPanel followUpButtons = new JPanel(new GridLayout(1, 2, 18, 0));
-        followUpButtons.setOpaque(false);
-        followUpButtons.setBorder(new EmptyBorder(4, 0, 0, 0));
-        JButton leagueButton = makeDashboardButton("Back to League");
-        leagueButton.addActionListener(e -> displayLeagueDashboard());
-        JButton collectionButton = makeDashboardButton("Collection");
-        collectionButton.addActionListener(e -> displayCollectionCards());
-        followUpButtons.add(leagueButton);
-        followUpButtons.add(collectionButton);
-        resultPanel.add(followUpButtons, BorderLayout.SOUTH);
-
-        displayPanel.add(resultPanel, BorderLayout.CENTER);
-        updateDisplayPanel();
+        showPackOpenings(campaign.getOpenedPacks(), null, null, null, this::displayLeagueDashboard);
     }
 
     private void displayLeagueDivisions() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText("League Divisions");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(24, 24, 24, 24));
-
-        JLabel intro = new JLabel(
-                "<html><center><b>League Divisions</b><br>"
-                        + "Your current league is always the highest division your collection size unlocks."
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(16, (int) (18 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(20, 35, 65));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        JPanel grid = new JPanel(new GridLayout(0, 1, 0, 14));
-        grid.setOpaque(false);
-        List<CampaignLeagueDivision> divisions = campaign == null
-                ? new ArrayList<CampaignLeagueDivision>()
-                : campaign.getLeagueDivisions();
-        Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-            @Override
-            public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                return b.getDivisionNumber() - a.getDivisionNumber();
-            }
-        });
-        for (CampaignLeagueDivision division : divisions) {
-            grid.add(buildLeagueDivisionPanel(division));
-        }
-        wrapper.add(grid, BorderLayout.CENTER);
-
-        JPanel buttons = new JPanel(new GridLayout(1, 2, 18, 0));
-        buttons.setOpaque(false);
-        buttons.setBorder(new EmptyBorder(16, 0, 0, 0));
-        JButton backButton = makeDashboardButton("Back to League");
-        backButton.addActionListener(e -> displayLeagueDashboard());
-        JButton recordsButton = makeDashboardButton("Records");
-        recordsButton.addActionListener(e -> displayLeagueRecords());
-        buttons.add(backButton);
-        buttons.add(recordsButton);
-        wrapper.add(buttons, BorderLayout.SOUTH);
-
-        displayPanel.add(wrapper, BorderLayout.NORTH);
-        updateDisplayPanel();
-    }
-
-    private JPanel buildLeagueDivisionPanel(CampaignLeagueDivision division) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        CampaignPlayer player = campaign == null ? null : campaign.getPlayer();
-        int collectionSize = player == null ? 0 : player.getCollectionSize();
-        CampaignLeagueDivision current = campaign == null ? null : campaign.getCurrentLeagueDivision();
-        boolean unlocked = division != null && division.isUnlockedByCollectionSize(collectionSize);
-        boolean currentDivision = division != null && division.equals(current);
-
-        panel.setBackground(currentDivision ? new Color(255, 248, 220) : new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(currentDivision ? new Color(190, 150, 50) : new Color(180, 160, 120), 2),
-                new EmptyBorder(14, 16, 14, 16)
-        ));
-
-        CampaignLeagueRecord record = campaign == null || division == null
-                ? new CampaignLeagueRecord("")
-                : campaign.getLeagueRecord(division);
-        String status = currentDivision
-                ? "Current League"
-                : (unlocked ? "Unlocked but below current league" : "Locked");
-        String neededText = unlocked
-                ? "Unlocked"
-                : "Need " + Math.max(0, division.getMinimumCollectionSize() - collectionSize) + " more cards";
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(division.getDisplayName()) + "</b><br>"
-                        + escapeHtml(status) + " | " + escapeHtml(neededText) + "<br>"
-                        + "Collection Gate: " + division.getMinimumCollectionSize() + "+ cards"
-                        + " | Difficulty: " + escapeHtml(division.getDifficulty())
-                        + " | CPU: " + String.format("%.1f+", division.getCpuMinimumRating()) + "<br>"
-                        + "Per Game: " + CampaignMode.formatPC(division.getWinRewardPC()) + " win / "
-                        + CampaignMode.formatPC(division.getLossRewardPC()) + " loss<br>"
-                        + "Final Rewards: " + escapeHtml(division.getRewardSummaryText()) + "<br>"
-                        + "History: " + record.getSeasonsPlayed() + " seasons | Best: "
-                        + record.getBestWins() + "-" + (division.getSeasonLength() - record.getBestWins())
-                        + " | Total: " + escapeHtml(record.getTotalRecordText())
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-        return panel;
+        displayLeagueRegister(false, campaign.getCurrentLeagueDivision());
     }
 
     private void displayLeagueRecords() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+        displayLeagueRegister(true, campaign.getCurrentLeagueDivision());
+    }
 
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText("League Records");
+    private void displayLeagueRegister(boolean records, CampaignLeagueDivision selected) {
+        leaveRosterScreen();
+        if (displayPanel == null) return;
+        displayTitleLabel.setText(records ? "League Records" : "League Divisions");
         displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(24, 24, 24, 24));
-
-        JLabel intro = new JLabel(
-                "<html><center><b>League Records</b><br>"
-                        + "Permanent history for completed League seasons. A League title means a 9+ win season."
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(16, (int) (18 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(20, 35, 65));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        JPanel grid = new JPanel(new GridLayout(0, 1, 0, 14));
-        grid.setOpaque(false);
-        List<CampaignLeagueDivision> divisions = campaign == null
-                ? new ArrayList<CampaignLeagueDivision>()
-                : campaign.getLeagueDivisions();
-        Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-            @Override
-            public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                return b.getDivisionNumber() - a.getDivisionNumber();
-            }
-        });
-        for (CampaignLeagueDivision division : divisions) {
-            grid.add(buildLeagueRecordPanel(division));
-        }
-        wrapper.add(grid, BorderLayout.CENTER);
-
-        JPanel buttons = new JPanel(new GridLayout(1, 2, 18, 0));
-        buttons.setOpaque(false);
-        buttons.setBorder(new EmptyBorder(16, 0, 0, 0));
-        JButton backButton = makeDashboardButton("Back to League");
-        backButton.addActionListener(e -> displayLeagueDashboard());
-        JButton divisionsButton = makeDashboardButton("Divisions");
-        divisionsButton.addActionListener(e -> displayLeagueDivisions());
-        buttons.add(backButton);
-        buttons.add(divisionsButton);
-        wrapper.add(buttons, BorderLayout.SOUTH);
-
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        displayPanel.setLayout(new BorderLayout());
+        displayPanel.add(new LeagueRegister(campaign, imageCache, records, selected,
+                leagueLink("Back to League", this::displayLeagueDashboard), this::playButtonSound,
+                division -> displayLeagueRegister(!records, division), this::playLeagueGameFromUI), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private JPanel buildLeagueRecordPanel(CampaignLeagueDivision division) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        CampaignPlayer player = campaign == null ? null : campaign.getPlayer();
-        int collectionSize = player == null ? 0 : player.getCollectionSize();
-        boolean eligible = division != null && division.isUnlockedByCollectionSize(collectionSize);
-        CampaignLeagueRecord record = campaign == null || division == null
-                ? new CampaignLeagueRecord("")
-                : campaign.getLeagueRecord(division);
-        boolean titleWon = hasLeagueTitle(record);
-
-        panel.setBackground(titleWon ? new Color(255, 248, 220) : new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(titleWon ? new Color(190, 150, 50) : new Color(180, 160, 120), 2),
-                new EmptyBorder(14, 16, 14, 16)
-        ));
-
-        String winPct = String.format("%.1f%%", record.getWinPercentage());
-        String leagueStatus = titleWon
-                ? "League Title Won"
-                : (eligible ? "Eligible" : "Locked");
-        String eligibleText = eligible
-                ? "Collection Gate Met"
-                : "Need " + Math.max(0, division.getMinimumCollectionSize() - collectionSize) + " more cards";
-        CampaignLeagueDivision.RewardTier bestTier = division.getRewardTierForWins(record.getBestWins());
-        String bestReward = bestTier == null
-                ? "No final pack earned yet"
-                : bestTier.getPackName(division);
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(division.getDisplayName()) + "</b><br>"
-                        + "<b>" + escapeHtml(leagueStatus) + "</b> | "
-                        + escapeHtml(eligibleText) + "<br>"
-                        + "Seasons Played: " + record.getSeasonsPlayed() + "<br>"
-                        + "Best Season: " + record.getBestWins() + "-"
-                        + (division.getSeasonLength() - record.getBestWins()) + "<br>"
-                        + "Best Reward: " + escapeHtml(bestReward) + "<br>"
-                        + "Perfect Seasons: " + record.getPerfectSeasons() + "<br>"
-                        + "Total Record: " + escapeHtml(record.getTotalRecordText())
-                        + " (" + winPct + ")<br>"
-                        + "Last Season: " + escapeHtml(record.getLastResult())
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-        return panel;
-    }
-
-
-    private String getTournamentScopeLabel(CampaignTournament tournament) {
-        if (tournament == null) {
-            return "Scope";
-        }
-        if (tournament.isTagTournament()) {
-            return "Tag";
-        }
-        if (tournament.isEraTournament()) {
-            return "Era";
-        }
-        return "Scope";
-    }
-
     private void displayTournamentsDashboard() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+        selectCampaignSection(CampaignSection.TOURNAMENTS);
+        if (campaign != null && campaign.hasUnsettledTournamentRound()) {
+            displayUnsettledTournamentRound();
+            return;
+        }
+        if (campaign != null && campaign.getPendingTournamentFinish() != null) {
+            displayTournamentFinish(campaign.getPendingTournamentFinish());
+            return;
+        }
+        leaveRosterScreen();
 
         if (displayPanel == null) {
             return;
@@ -2006,155 +1621,63 @@ public class RunCampaignMode implements Runnable {
 
         displayTitleLabel.setText("Tournaments");
         displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
+        displayPanel.setLayout(new BorderLayout());
 
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(20, 24, 24, 24));
-
-        String activeEras = campaign == null ? "" : campaign.getActiveEraNamesText();
-        String activeTags = campaign == null ? "" : campaign.getActiveTagNamesText();
-        String nextRotation = campaign == null ? "" : campaign.getTournamentRotationCountdownText();
-        JLabel intro = new JLabel(
-                "<html><center>Three era tournaments and three tag tournaments are active at a time. "
-                        + "Tournament decks are auto-built from your best 10 owned cards in that scope."
-                        + "<br><br><b>Active eras:</b> " + escapeHtml(activeEras)
-                        + "<br><b>Active tags:</b> " + escapeHtml(activeTags)
-                        + "<br><b>Next rotation:</b> " + escapeHtml(nextRotation)
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(35, 35, 35));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        java.util.List<CampaignTournament> tournaments = campaign.getActiveCampaignTournaments();
-        JPanel choices = new JPanel(new GridLayout(0, 2, 22, 22));
-        choices.setOpaque(false);
-
-        if (tournaments == null || tournaments.isEmpty()) {
-            JLabel emptyLabel = new JLabel(
-                    "<html><center>No active tournaments are available right now.</center></html>",
-                    SwingConstants.CENTER
-            );
-            emptyLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-            choices.add(emptyLabel);
-        } else {
-            for (CampaignTournament tournament : tournaments) {
-                choices.add(buildTournamentChoicePanel(tournament));
+        CampaignTournament activeTournament = campaign == null ? null : campaign.getActiveTournament();
+        List<TournamentTile> tiles = new ArrayList<>();
+        if (campaign != null) {
+            for (CampaignTournament tournament : campaign.getActiveCampaignTournaments()) {
+                tiles.add(buildTournamentTile(tournament, activeTournament));
             }
         }
-
-        boolean hasCurrentTournamentRun = activeTournament != null && activeTournamentDeck != null
-                && !activeTournamentDeck.isEmpty();
-        int bottomButtonCount = hasCurrentTournamentRun ? 2 : 1;
-        JPanel bottomButtons = new JPanel(new GridLayout(1, bottomButtonCount, 18, 0));
-        bottomButtons.setOpaque(false);
-        bottomButtons.setBorder(new EmptyBorder(18, 0, 0, 0));
-
-        if (hasCurrentTournamentRun) {
-            JButton continueRunButton = makeDashboardButton("Continue Current Run");
-            continueRunButton.addActionListener(e -> displayTournamentRunDashboard(
-                    activeTournament, Math.max(1, Math.min(3, activeTournamentNextRound))
-            ));
-            bottomButtons.add(continueRunButton);
-        }
-
-        JButton refreshButton = makeDashboardButton("Refresh Rotation");
-        refreshButton.addActionListener(e -> displayTournamentsDashboard());
-        bottomButtons.add(refreshButton);
-
-        wrapper.add(choices, BorderLayout.CENTER);
-        wrapper.add(bottomButtons, BorderLayout.SOUTH);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        JButton refresh = tournamentButton("Refresh Rotation", this::displayTournamentsDashboard);
+        JButton resume = activeTournament != null ? tournamentButton("Continue Current Run",
+                () -> playTournamentFromUI(activeTournament)) : null;
+        displayPanel.add(new TournamentMenu(campaign, tiles, refresh, resume,
+                this::displayTournamentsDashboard), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private JPanel buildTournamentChoicePanel(CampaignTournament tournament) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
+    private TournamentTile buildTournamentTile(CampaignTournament tournament, CampaignTournament activeTournament) {
+        boolean hasRun = activeTournament != null;
+        boolean current = tournament.equals(activeTournament);
         boolean active = campaign.isTournamentActive(tournament);
-        panel.setBackground(active ? new Color(255, 250, 235) : new Color(242, 238, 226));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(active ? new Color(180, 160, 120) : new Color(150, 145, 130), 2),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-
-        int owned = campaign.getOwnedCountForTournament(tournament);
-        int required = tournament.getRequiredCards();
         boolean eligible = campaign.canEnterTournament(tournament);
-        boolean ready = campaign.canStartTournament(tournament);
-        boolean hasCurrentRun = activeTournament != null
-                && activeTournamentDeck != null
-                && !activeTournamentDeck.isEmpty();
-        boolean currentRunForThisTournament = hasCurrentRun && activeTournament.equals(tournament);
-        boolean currentRunForOtherTournament = hasCurrentRun && !activeTournament.equals(tournament);
-        CampaignTournamentRecord record = campaign.getTournamentRecord(tournament);
-        String activeText = currentRunForThisTournament
-                ? "Current run"
-                : (active ? "Active now" : "Rotated out");
-        String readinessText = eligible
-                ? "Eligible: " + owned + "/" + required + " owned"
-                : "Locked: " + owned + "/" + required + " owned";
-        String deckStrengthText = eligible
-                ? "<br>Deck Strength: " + String.format("%.2f", campaign.getTournamentDeckStrength(tournament))
-                : "<br>Need " + (required - owned) + " more " + tournament.getScopeName() + " cards";
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(tournament.getTournamentName()) + "</b><br>"
-                        + escapeHtml(getTournamentScopeLabel(tournament)) + ": "
-                        + escapeHtml(tournament.getScopeName())
-                        + " | Elections " + escapeHtml(tournament.getElectionYearRangeText())
-                        + "<br><b>" + escapeHtml(activeText) + "</b><br><br>"
-                        + escapeHtml(readinessText)
-                        + deckStrengthText
-                        + "<br>Best Finish: " + escapeHtml(record.getBestFinishLabel())
-                        + " | Titles: " + record.getTitles()
-                        + "<br><br>Round 1: Easy / " + CampaignMode.formatPC(tournament.getRoundWinPC(1))
-                        + " + Souvenir Pack"
-                        + "<br>Round 2: Medium / " + CampaignMode.formatPC(tournament.getRoundWinPC(2))
-                        + " + Souvenir Pack"
-                        + "<br>Final: Hard / " + CampaignMode.formatPC(tournament.getRoundWinPC(3))
-                        + " + Souvenir + Champion Pack"
-                        + "<br>First Title: +" + CampaignMode.formatPC(campaign.getFirstTournamentTitleBonusPC())
-                        + " + extra Champion Pack"
-                        + "<br><br>" + escapeHtml(tournament.getDescription())
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        details.setForeground(active ? new Color(20, 35, 65) : new Color(85, 85, 85));
-        panel.add(details, BorderLayout.CENTER);
-
-        String buttonText;
-        boolean buttonEnabled;
-        if (currentRunForThisTournament) {
-            buttonText = "Continue Run";
-            buttonEnabled = true;
-        } else if (currentRunForOtherTournament) {
-            buttonText = "Current Run Active";
-            buttonEnabled = false;
+        String action;
+        if (current) {
+            action = "Continue Run";
+        } else if (hasRun) {
+            action = "Current Run Active";
+        } else if (!active) {
+            action = "Rotated Out";
         } else {
-            buttonText = ready ? "Enter" : (active ? "Locked" : "Rotated Out");
-            buttonEnabled = ready;
+            action = eligible ? "Enter" : "Locked";
         }
 
-        JPanel buttonPanel = new JPanel(new GridLayout(1, 2, 10, 0));
-        buttonPanel.setOpaque(false);
+        JButton enter = tournamentButton(action, () -> playTournamentFromUI(tournament));
+        enter.setEnabled(current || (!hasRun && active && eligible));
+        if (!enter.isEnabled()) {
+            String reason;
+            if (hasRun) {
+                reason = "Finish your current tournament run before entering another.";
+            } else if (!active) {
+                reason = "This cup can be entered when it returns to rotation.";
+            } else {
+                int missing = tournament.getRequiredCards() - campaign.getOwnedCountForTournament(tournament);
+                reason = "Collect " + missing + " more eligible " + (missing == 1 ? "card." : "cards.");
+            }
+            enter.setToolTipText(reason);
+            enter.getAccessibleContext().setAccessibleDescription(reason);
+        }
+        JButton cards = tournamentButton("View Cards", () -> displayTournamentCollectionView(tournament));
+        double strength = current || eligible ? getTournamentDeckStrengthForDisplay(tournament) : 0;
+        return new TournamentTile(campaign, tournament, current, enter, cards, strength);
+    }
 
-        JButton enterButton = makeDashboardButton(buttonText);
-        enterButton.setEnabled(buttonEnabled);
-        enterButton.addActionListener(e -> playTournamentFromUI(tournament));
-        buttonPanel.add(enterButton);
-
-        JButton collectionButton = makeDashboardButton("View Cards");
-        collectionButton.addActionListener(e -> displayTournamentCollectionView(tournament));
-        buttonPanel.add(collectionButton);
-
-        panel.add(buttonPanel, BorderLayout.SOUTH);
-
-        return panel;
+    private JButton tournamentButton(String caption, Runnable action) {
+        JButton button = makeDashboardButton(caption);
+        button.addActionListener(e -> action.run());
+        return button;
     }
 
     private void displayTournamentCollectionView(CampaignTournament tournament) {
@@ -2162,6 +1685,9 @@ public class RunCampaignMode implements Runnable {
             return;
         }
 
+        collectionFirstIndex = 0;
+        collectionSheetOpen = false;
+        collectionNameSearch = "";
         collectionOwnershipFilter = COLLECTION_OWNERSHIP_OWNED;
         if (tournament.isEraTournament()) {
             collectionScopeMode = COLLECTION_SCOPE_ERA;
@@ -2185,14 +1711,10 @@ public class RunCampaignMode implements Runnable {
             return;
         }
 
-        if (activeTournament != null
-                && activeTournamentDeck != null
-                && !activeTournamentDeck.isEmpty()) {
+        CampaignTournament activeTournament = campaign.getActiveTournament();
+        if (activeTournament != null) {
             if (activeTournament.equals(tournament)) {
-                displayTournamentRunDashboard(
-                        activeTournament,
-                        Math.max(1, Math.min(3, activeTournamentNextRound))
-                );
+                displayTournamentRunDashboard(activeTournament, campaign.getNextTournamentRound());
             } else {
                 showShortDialog(
                         "Current Run Active",
@@ -2239,9 +1761,11 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void displayTournamentRunDashboard(CampaignTournament tournament, int nextRound) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+        if (campaign.hasUnsettledTournamentRound()) {
+            displayUnsettledTournamentRound();
+            return;
+        }
+        leaveRosterScreen();
 
         if (displayPanel == null) {
             return;
@@ -2249,218 +1773,54 @@ public class RunCampaignMode implements Runnable {
 
         displayTitleLabel.setText(tournament.getTournamentName());
         displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(28, 28, 28, 28));
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(tournament.getTournamentName()) + "</b><br>"
-                        + escapeHtml(getTournamentScopeLabel(tournament)) + ": "
-                        + escapeHtml(tournament.getScopeName())
-                        + " | Elections " + escapeHtml(tournament.getElectionYearRangeText())
-                        + "<br><br>"
-                        + getTournamentDeckStatusText(tournament) + ": "
-                        + getTournamentDeckSizeForDisplay(tournament) + "/" + tournament.getRequiredCards() + " cards"
-                        + "<br>Deck Strength: " + String.format("%.2f", getTournamentDeckStrengthForDisplay(tournament))
-                        + "<br><br>"
-                        + "Round 1: Easy / " + CampaignMode.formatPC(tournament.getRoundWinPC(1))
-                        + " + Souvenir Pack<br>"
-                        + "Round 2: Medium / " + CampaignMode.formatPC(tournament.getRoundWinPC(2))
-                        + " + Souvenir Pack<br>"
-                        + "Final: Hard / " + CampaignMode.formatPC(tournament.getRoundWinPC(3))
-                        + " + Souvenir + Champion Pack<br>"
-                        + "First Title: +" + CampaignMode.formatPC(campaign.getFirstTournamentTitleBonusPC())
-                        + " + extra Champion Pack<br><br>"
-                        + "Next match: Round " + nextRound + " ("
-                        + escapeHtml(tournament.getRoundDifficulty(nextRound)) + ")"
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        wrapper.add(details, BorderLayout.NORTH);
-
-        wrapper.add(buildActiveTournamentDeckPanel(tournament), BorderLayout.CENTER);
-
-        JPanel buttons = new JPanel(new GridLayout(1, 2, 18, 0));
-        buttons.setOpaque(false);
-        JButton playButton = makeDashboardButton(getMatchActionVerb() + " Round " + nextRound);
-        playButton.addActionListener(e -> playTournamentRoundFromUI(tournament, nextRound));
-        JButton backButton = makeDashboardButton("Back to Tournaments");
-        backButton.addActionListener(e -> displayTournamentsDashboard());
-        buttons.add(playButton);
-        buttons.add(backButton);
-        wrapper.add(buttons, BorderLayout.SOUTH);
-
-        displayPanel.add(wrapper, BorderLayout.CENTER);
+        displayPanel.setLayout(new BorderLayout());
+        List<President> deck = new ArrayList<>(getTournamentDeckForDisplay(tournament));
+        deck.sort(PRESIDENT_RATING_ORDER);
+        JButton back = tournamentButton("Back to Tournaments", this::displayTournamentsDashboard);
+        JButton play = tournamentButton(getMatchActionVerb() + " Round " + nextRound,
+                () -> playTournamentRoundFromUI(tournament, nextRound));
+        displayPanel.add(new TournamentProgramPanel(campaign, tournament, nextRound, deck,
+                calculateSortedDeckStrength(deck), deckArt, back, play, this::inspectWorkspaceCard), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
     private boolean hasStartedTournamentRun(CampaignTournament tournament) {
-        return tournament != null
-                && activeTournament != null
-                && activeTournament.equals(tournament)
-                && activeTournamentDeck != null
-                && !activeTournamentDeck.isEmpty();
-    }
-
-    private String getTournamentDeckStatusText(CampaignTournament tournament) {
-        return hasStartedTournamentRun(tournament)
-                ? "Tournament deck locked for this run"
-                : "Tournament deck preview; locks when Round 1 starts";
+        return campaign != null && tournament != null && tournament.equals(campaign.getActiveTournament());
     }
 
     private List<President> getTournamentDeckForDisplay(CampaignTournament tournament) {
         if (hasStartedTournamentRun(tournament)) {
-            return new ArrayList<President>(activeTournamentDeck);
+            return campaign.getLockedTournamentDeck();
         }
         return campaign == null || tournament == null
                 ? new ArrayList<President>()
                 : campaign.getTournamentActiveDeck(tournament);
     }
 
-    private int getTournamentDeckSizeForDisplay(CampaignTournament tournament) {
-        return getTournamentDeckForDisplay(tournament).size();
-    }
-
     private double getTournamentDeckStrengthForDisplay(CampaignTournament tournament) {
-        List<President> deck = getTournamentDeckForDisplay(tournament);
-        if (deck.isEmpty()) {
-            return 0.0;
-        }
-
-        List<President> sortedDeck = new ArrayList<President>(deck);
-        Collections.sort(sortedDeck, presidentAverageComparator());
-
-        int topCount = Math.min(5, sortedDeck.size());
-        double topFiveTotal = 0.0;
-        for (int i = 0; i < topCount; i++) {
-            topFiveTotal += sortedDeck.get(i).getAv();
-        }
-
-        double fullDeckTotal = 0.0;
-        for (President president : sortedDeck) {
-            if (president != null) {
-                fullDeckTotal += president.getAv();
-            }
-        }
-
-        double topFiveAverage = topCount == 0 ? 0.0 : topFiveTotal / topCount;
-        double fullDeckAverage = sortedDeck.isEmpty() ? 0.0 : fullDeckTotal / sortedDeck.size();
-        return (0.30 * topFiveAverage) + (0.70 * fullDeckAverage);
+        return calculateDeckStrength(getTournamentDeckForDisplay(tournament));
     }
-
-    private boolean startTournamentRunIfNeeded(CampaignTournament tournament) {
-        if (tournament == null || campaign == null) {
-            return false;
-        }
-
-        if (hasStartedTournamentRun(tournament)) {
-            return true;
-        }
-
-        if (activeTournament != null
-                && activeTournamentDeck != null
-                && !activeTournamentDeck.isEmpty()
-                && !activeTournament.equals(tournament)) {
-            showShortDialog(
-                    "Current Run Active",
-                    "Finish your current " + activeTournament.getTournamentName()
-                            + " run before starting another tournament.",
-                    true
-            );
-            return false;
-        }
-
-        List<President> lockedDeck = campaign.getTournamentActiveDeck(tournament);
-        if (lockedDeck.size() < tournament.getRequiredCards()) {
-            showShortDialog("Tournament Locked", campaign.getTournamentEligibilityText(tournament), true);
-            return false;
-        }
-
-        activeTournament = tournament;
-        activeTournamentDeck = new ArrayList<President>(lockedDeck);
-        activeTournamentNextRound = 1;
-        campaign.recordTournamentAttemptStarted(tournament);
-        return true;
-    }
-
-    private String buildActiveTournamentDeckText() {
-        List<President> deck = getTournamentDeckForDisplay(activeTournament);
-        if (deck.isEmpty()) {
-            return "Tournament deck not loaded.";
-        }
-
-        List<President> sortedDeck = new ArrayList<President>(deck);
-        Collections.sort(sortedDeck, presidentAverageComparator());
-
-        StringBuilder deckText = new StringBuilder();
-        deckText.append("Tournament Deck\n");
-        deckText.append("------------------------------");
-        for (President president : sortedDeck) {
-            deckText.append("\n- ").append(president.toString())
-                    .append(" | Avg: ")
-                    .append(String.format("%.2f", president.getAv()));
-        }
-        return deckText.toString();
-    }
-
-    private JPanel buildActiveTournamentDeckPanel(CampaignTournament tournament) {
-        JPanel outer = new JPanel(new BorderLayout(10, 10));
-        outer.setOpaque(false);
-        outer.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 1),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-
-        JLabel title = new JLabel(
-                "<html><center><b>Tournament Deck</b><br>"
-                        + escapeHtml(getTournamentDeckStatusText(tournament)) + ".</center></html>",
-                SwingConstants.CENTER
-        );
-        title.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        title.setForeground(new Color(20, 35, 65));
-        outer.add(title, BorderLayout.NORTH);
-
-        List<President> displayDeck = getTournamentDeckForDisplay(tournament);
-        if (displayDeck.isEmpty()) {
-            outer.add(makeCenteredDisplayMessage("Tournament deck not loaded."), BorderLayout.CENTER);
-            return outer;
-        }
-
-        List<President> sortedDeck = new ArrayList<President>(displayDeck);
-        Collections.sort(sortedDeck, presidentAverageComparator());
-
-        int imageWidth = getTournamentDeckCardImageWidth();
-        JPanel cardGrid = new JPanel(new GridLayout(0, 5, 18, 18));
-        cardGrid.setBackground(new Color(255, 253, 245));
-        cardGrid.setBorder(new EmptyBorder(6, 6, 6, 6));
-
-        for (President president : sortedDeck) {
-            cardGrid.add(buildPresidentCardPanel(president, imageWidth));
-        }
-
-        outer.add(cardGrid, BorderLayout.CENTER);
-        return outer;
-    }
-
-    private int getTournamentDeckCardImageWidth() {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(700, frameWidth - 160);
-
-        // Tournament decks show 10 cards in a 5x2 grid. Keep them smaller than
-        // the full Active Deck view so the round controls stay visible.
-        int widthFromScreen = (availableWidth - 4 * 18 - 36) / 5;
-        int widthFromScale = (int) (155 * (cardSize / 275.0));
-        return Math.max(120, Math.min(widthFromScreen, Math.max(150, widthFromScale)));
-    }
-
 
     private void playTournamentRoundFromUI(CampaignTournament tournament, int roundNumber) {
+        if (campaign == null || campaign.getPlayer() == null) {
+            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
+            return;
+        }
+        CampaignTournament active = campaign.getActiveTournament();
+        if (tournament == null || (active != null && !active.equals(tournament))
+                || roundNumber != campaign.getNextTournamentRound()) {
+            displayTournamentsDashboard();
+            return;
+        }
+        if (active == null && !campaign.isTournamentActive(tournament)) {
+            showShortDialog("Tournament Rotated Out", tournament.getTournamentName() + " has rotated out.", true);
+            displayTournamentsDashboard();
+            return;
+        }
+        if (active == null && !campaign.canEnterTournament(tournament)) {
+            showShortDialog("Tournament Locked", campaign.getTournamentEligibilityText(tournament), true);
+            return;
+        }
         if (shouldUsePlayableMatches()) {
             playPlayableTournamentRoundFromUI(tournament, roundNumber);
         } else {
@@ -2469,10 +1829,6 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void playPlayableTournamentRoundFromUI(final CampaignTournament tournament, final int roundNumber) {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
         if (campaignMatchLauncher == null) {
             showShortDialog(
                     "Playable Match Unavailable",
@@ -2482,21 +1838,9 @@ public class RunCampaignMode implements Runnable {
             );
             return;
         }
-        if (tournament == null) {
-            showShortDialog("Tournament Error", "That tournament does not exist.", true);
-            return;
-        }
-        if (!campaign.canEnterTournament(tournament)) {
-            showShortDialog("Tournament Locked", campaign.getTournamentEligibilityText(tournament), true);
-            return;
-        }
-        if (!startTournamentRunIfNeeded(tournament)) {
-            return;
-        }
-
         final CampaignMatchConfig config;
         try {
-            config = campaign.buildTournamentRoundConfig(tournament, roundNumber, activeTournamentDeck, true);
+            config = campaign.buildTournamentRoundConfig(tournament, roundNumber, null, true);
         } catch (Exception ex) {
             showShortDialog("Tournament Error", "Could not build playable round:\n" + ex.getMessage(), true);
             return;
@@ -2508,1360 +1852,277 @@ public class RunCampaignMode implements Runnable {
             return;
         }
 
-        setActionButtonsEnabled(false);
-
-        OperationResult pendingResult = captureBooleanOutput(() -> campaign.beginPendingPlayableMatch(config));
-        appendLog(pendingResult.output);
-        if (!pendingResult.success) {
-            setActionButtonsEnabled(true);
-            displayTournamentRunDashboard(tournament, roundNumber);
-            showShortDialog(
-                    "Playable Round Error",
-                    "Could not save the pending playable round. The round was not launched.",
-                    true
-            );
-            return;
-        }
-
-        appendLog("\nLaunching playable " + tournament.getTournamentName()
-                + " Round " + roundNumber + "...\n");
-        displayPlayableTournamentRoundInProgress(config);
-        hideCampaignWindowForPlayableMatch();
-
-        try {
-            campaignMatchLauncher.launchCampaignMatch(config, new CampaignMatchCallback() {
-                @Override
-                public void onCampaignMatchComplete(final CampaignMatchResult result) {
-                    SwingUtilities.invokeLater(new Runnable() {
-                        @Override
-                        public void run() {
-                            restoreCampaignWindowAfterPlayableMatch();
-                            handlePlayableTournamentRoundResult(tournament, roundNumber, result);
-                        }
-                    });
-                }
-            });
-        } catch (Exception ex) {
-            OperationResult clearResult = captureBooleanOutput(() -> campaign.clearPendingPlayableMatch());
-            appendLog(clearResult.output);
-            showPlayableLaunchFailure(
-                    "Playable Round Error",
-                    "Could not launch playable round:\n" + ex.getMessage(),
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            displayTournamentRunDashboard(tournament, roundNumber);
-                        }
-                    }
-            );
-        }
+        launchPlayableMatch(config, "tournament round", "Playable Round Error",
+                () -> displayTournamentRunDashboard(tournament, roundNumber), result -> handlePlayableTournamentRoundResult(tournament, roundNumber, result));
     }
 
     private void handlePlayableTournamentRoundResult(
             CampaignTournament tournament, int roundNumber, CampaignMatchResult result
     ) {
-        OperationResult applyResult = captureBooleanOutput(
+        OperationResult applyResult = captureMatch(
                 () -> campaign.applyTournamentRoundResult(tournament, roundNumber, result)
         );
-        appendLog(applyResult.output);
         refreshDashboard();
-        displayTournamentRoundResult(tournament, roundNumber, applyResult.output, applyResult.success);
+        displayMatchEdition(applyResult, this::displayTournamentsDashboard);
         setActionButtonsEnabled(true);
     }
 
     private void playSimulatedTournamentRoundFromUI(CampaignTournament tournament, int roundNumber) {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
-        if (tournament == null) {
-            showShortDialog("Tournament Error", "That tournament does not exist.", true);
-            return;
-        }
-        if (!campaign.canEnterTournament(tournament)) {
-            showShortDialog("Tournament Locked", campaign.getTournamentEligibilityText(tournament), true);
-            return;
-        }
-        if (!startTournamentRunIfNeeded(tournament)) {
-            return;
-        }
-
         setActionButtonsEnabled(false);
-        appendLog("\nSimulating " + tournament.getTournamentName() + " Round " + roundNumber + "...\n");
-        displayTournamentRoundInProgress(tournament, roundNumber);
+        displayMatchProgress(tournament.getTournamentName() + " - Round " + roundNumber,
+                "Playing Round " + roundNumber + " of " + tournament.getTournamentName() + "...");
 
-        SwingWorker<OperationResult, Void> worker = new SwingWorker<OperationResult, Void>() {
-            @Override
-            protected OperationResult doInBackground() {
-                return captureBooleanOutput(() -> campaign.playTournamentRound(
-                        tournament, roundNumber, activeTournamentDeck
-                ));
+        simulateMatch(() -> campaign.playTournamentRound(tournament, roundNumber), this::displayTournamentsDashboard,
+                "Tournament Error", "Could not run tournament round");
+    }
+
+    private void displayTournamentFinish(CampaignTournamentFinish finish) {
+        if (finish != campaign.getPendingTournamentFinish()) return;
+        selectCampaignSection(CampaignSection.TOURNAMENTS);
+        List<CampaignMode.OpenedPack> packs = finish.getFinalPacks();
+        JButton back = newspaperAction("Back to Tournaments", () -> {
+            if (dismissTournamentFinish(finish)) {
+                campaign.discardPackReveal();
+                displayTournamentsDashboard();
             }
-
-            @Override
-            protected void done() {
-                try {
-                    OperationResult result = get();
-                    appendLog(result.output);
-                    refreshDashboard();
-                    displayTournamentRoundResult(tournament, roundNumber, result.output, result.success);
-                } catch (Exception ex) {
-                    showShortDialog("Tournament Error", "Could not run tournament round:\n" + ex.getMessage(), true);
-                } finally {
-                    setActionButtonsEnabled(true);
-                }
-            }
-        };
-        worker.execute();
+        });
+        JButton reveal = packs.isEmpty() ? null : newspaperAction(
+                packs.size() == 1 ? "Reveal Pack" : "Reveal " + packs.size() + " Packs", () -> {
+                    if (!campaign.prepareTournamentFinishReveal(finish)) return;
+                    showPackOpenings(packs, null, null, finish.getTournament(), () -> {
+                        if (dismissTournamentFinish(finish)) {
+                            displayTournamentsDashboard();
+                        }
+                    });
+                });
+        displayFinishReview("Tournament Results", CampaignFinishReview.tournament(finish, back, reveal));
     }
 
-    private void displayPlayableTournamentRoundInProgress(CampaignMatchConfig config) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        String title = config == null ? "Playable Tournament Round" : config.getMatchTitle();
-        displayTitleLabel.setText(title);
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-        displayPanel.add(makeCenteredDisplayMessage(
-                "Launching playable tournament round...\nFinish the match on the Campaign Clash board to return here."
-        ), BorderLayout.CENTER);
-        updateDisplayPanel();
+    private boolean dismissTournamentFinish(CampaignTournamentFinish finish) {
+        if (finish != campaign.getPendingTournamentFinish()) return false;
+        if (campaign.dismissTournamentFinish(finish)) return true;
+        showShortDialog("Tournament Results", "Your finish could not be saved. Please try again.", true);
+        return false;
     }
 
-    private void displayTournamentRoundInProgress(CampaignTournament tournament, int roundNumber) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText(tournament.getTournamentName() + " - Round " + roundNumber);
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-        displayPanel.add(makeCenteredDisplayMessage(
-                "Playing Round " + roundNumber + " of " + tournament.getTournamentName() + "..."
-        ), BorderLayout.CENTER);
-        updateDisplayPanel();
+    private void displayUnsettledTournamentRound() {
+        displaySaveRetry(this::displayTournamentsDashboard);
     }
 
-    private void displayTournamentRoundResult(
-            CampaignTournament tournament, int roundNumber, String output, boolean roundWon
-    ) {
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText(tournament.getTournamentName() + " - Round " + roundNumber + " Result");
+    private void displaySaveRetry(Runnable returnToMode) {
+        leaveRosterScreen();
+        displayTitleLabel.setText("Save match result");
         displayPanel.removeAll();
         displayPanel.setLayout(new BorderLayout(12, 12));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel resultPanel = new JPanel(new BorderLayout(12, 12));
-        resultPanel.setBackground(new Color(255, 253, 245));
-        resultPanel.setBorder(new EmptyBorder(18, 18, 18, 18));
-
-        List<President> pulledCards = extractPresidentsFromPackOutput(output);
-        if (!pulledCards.isEmpty()) {
-            int imageWidth = getPackResultCardImageWidth();
-            int columns = getPackResultColumnCount(imageWidth, pulledCards.size());
-            JPanel cardGrid = new JPanel(new GridLayout(0, columns, 20, 20));
-            cardGrid.setBackground(new Color(255, 253, 245));
-            cardGrid.setBorder(new EmptyBorder(0, 0, 10, 0));
-
-            for (President president : pulledCards) {
-                cardGrid.add(buildPresidentCardPanel(president, imageWidth));
-            }
-            resultPanel.add(cardGrid, BorderLayout.NORTH);
-        }
-
-        JTextArea resultArea = new JTextArea(output == null || output.trim().isEmpty()
-                ? "Tournament round completed."
-                : output.trim());
-        resultArea.setEditable(false);
-        resultArea.setLineWrap(true);
-        resultArea.setWrapStyleWord(true);
-        resultArea.setFont(new Font("Monospaced", Font.PLAIN,
-                Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        resultArea.setBackground(new Color(255, 253, 245));
-        resultArea.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 1),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-        resultPanel.add(resultArea, BorderLayout.CENTER);
-
-        if (roundWon && roundNumber < 3) {
-            activeTournament = tournament;
-            activeTournamentNextRound = roundNumber + 1;
-        } else {
-            activeTournament = null;
-            activeTournamentDeck = null;
-            activeTournamentNextRound = 1;
-        }
-
-        JPanel followUpButtons = new JPanel(new GridLayout(1, 2, 18, 0));
-        followUpButtons.setOpaque(false);
-        followUpButtons.setBorder(new EmptyBorder(4, 0, 0, 0));
-
-        if (roundWon && roundNumber < 3) {
-            JButton nextRoundButton = makeDashboardButton("Play Round " + (roundNumber + 1));
-            nextRoundButton.addActionListener(e -> playTournamentRoundFromUI(tournament, roundNumber + 1));
-            JButton backButton = makeDashboardButton("Back to Tournaments");
-            backButton.addActionListener(e -> displayTournamentsDashboard());
-            followUpButtons.add(nextRoundButton);
-            followUpButtons.add(backButton);
-        } else {
-            JButton backButton = makeDashboardButton("Back to Tournaments");
-            backButton.addActionListener(e -> displayTournamentsDashboard());
-            JButton viewCollectionButton = makeDashboardButton("View Collection");
-            viewCollectionButton.addActionListener(e -> displayCollectionCards());
-            followUpButtons.add(backButton);
-            followUpButtons.add(viewCollectionButton);
-        }
-
-        resultPanel.add(followUpButtons, BorderLayout.SOUTH);
-        displayPanel.add(resultPanel, BorderLayout.CENTER);
+        displayPanel.add(makeCenteredDisplayMessage(
+                "Your result could not be saved. Keep the game open and retry to record this match."
+        ), BorderLayout.CENTER);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.CENTER));
+        actions.setOpaque(false);
+        JButton retry = makeDashboardButton("Retry saving round");
+        retry.addActionListener(e -> {
+            OperationResult outcome = captureMatch(campaign::retryUnsettledResult);
+            refreshDashboard();
+            displayMatchEdition(outcome, returnToMode);
+        });
+        actions.add(retry);
+        displayPanel.add(actions, BorderLayout.SOUTH);
         updateDisplayPanel();
     }
 
-
     private void displayTrophyCabinet() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
+        selectCampaignSection(CampaignSection.COLLECTION);
+        leaveRosterScreen();
+        if (displayPanel == null) return;
 
         displayTitleLabel.setText("Trophy Cabinet");
         displayPanel.removeAll();
         displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
+        showRosterHeader("Trophy Cabinet");
 
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.add(buildRosterTabPanel("Trophy Cabinet"), BorderLayout.NORTH);
-
-        JPanel body = new JPanel(new BorderLayout(16, 16));
-        body.setOpaque(false);
-        body.setBorder(new EmptyBorder(18, 24, 24, 24));
-
-        int completedEras = campaign.getCompletedTournamentEraCount();
-        int completedTags = campaign.getCompletedTournamentTagCount();
-        int totalEras = campaign.getEraTournaments().size();
-        int totalTags = campaign.getTagTournaments().size();
-        int leagueTitles = getLeagueTitleCount();
-        int perfectLeagueSeasons = getPerfectLeagueSeasonCount();
-
-        JLabel summary = new JLabel(
-                "<html><center><b>Trophy Cabinet</b><br>"
-                        + "Completed Eras: " + completedEras + "/" + totalEras
-                        + " | Completed Tags: " + completedTags + "/" + totalTags
-                        + " | Tournament Titles: " + campaign.getTotalTournamentTitles()
-                        + " | League Titles: " + leagueTitles
-                        + " | Perfect League Seasons: " + perfectLeagueSeasons
-                        + "<br>First championship in each tournament awards +"
-                        + CampaignMode.formatPC(campaign.getFirstTournamentTitleBonusPC())
-                        + " and an extra Champion Pack."
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        summary.setFont(new Font("Dialog", Font.BOLD, Math.max(16, (int) (18 * (cardSize / 275.0)))));
-        summary.setForeground(new Color(20, 35, 65));
-
-        JPanel topPanel = new JPanel(new BorderLayout(10, 10));
-        topPanel.setOpaque(false);
-        topPanel.add(summary, BorderLayout.NORTH);
-        topPanel.add(buildTrophyFilterPanel(), BorderLayout.SOUTH);
-        body.add(topPanel, BorderLayout.NORTH);
-
-        JPanel recordsPanel = new JPanel(new BorderLayout(16, 16));
-        recordsPanel.setOpaque(false);
-
-        boolean showTournaments = shouldShowTournamentTrophies();
-        boolean showLeagues = shouldShowLeagueTrophies();
-
-        if (showTournaments) {
-            List<CampaignTournament> visibleTournaments = getVisibleTrophyTournaments();
-            recordsPanel.add(buildTournamentTrophySection(visibleTournaments), BorderLayout.NORTH);
-        }
-        if (showLeagues) {
-            recordsPanel.add(buildLeagueTrophySection(), showTournaments ? BorderLayout.CENTER : BorderLayout.NORTH);
-        }
-        if (!showTournaments && !showLeagues) {
-            recordsPanel.add(makeCenteredDisplayMessage("No trophy section matches those filters."), BorderLayout.CENTER);
-        }
-
-        body.add(recordsPanel, BorderLayout.CENTER);
-
-        JPanel buttons = new JPanel(new GridLayout(1, 2, 18, 0));
-        buttons.setOpaque(false);
-        buttons.setBorder(new EmptyBorder(16, 0, 0, 0));
-        JButton collectionButton = makeDashboardButton("Collection");
-        collectionButton.addActionListener(e -> displayCollectionCards());
-        JButton storeButton = makeDashboardButton("Store");
-        storeButton.addActionListener(e -> displayStoreDashboard());
-        buttons.add(collectionButton);
-        buttons.add(storeButton);
-        body.add(buttons, BorderLayout.SOUTH);
-
-        wrapper.add(body, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        displayPanel.add(new CampaignTrophyCabinet(deckArt, campaign, this::playButtonSound), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private JPanel buildTournamentTrophySection(List<CampaignTournament> visibleTournaments) {
-        JPanel section = new JPanel(new BorderLayout(10, 10));
-        section.setOpaque(false);
-
-        JLabel title = new JLabel("Tournament Trophies", SwingConstants.CENTER);
-        title.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-        title.setForeground(new Color(20, 35, 65));
-        section.add(title, BorderLayout.NORTH);
-
-        if (visibleTournaments == null || visibleTournaments.isEmpty()) {
-            JLabel emptyLabel = new JLabel(
-                    "<html><center><b>No tournaments match those filters.</b><br>"
-                            + "Try changing the type or status filter."
-                            + "</center></html>",
-                    SwingConstants.CENTER
-            );
-            emptyLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-            emptyLabel.setForeground(new Color(20, 35, 65));
-            JPanel emptyPanel = new JPanel(new BorderLayout());
-            emptyPanel.setOpaque(false);
-            emptyPanel.setBorder(new EmptyBorder(24, 10, 24, 10));
-            emptyPanel.add(emptyLabel, BorderLayout.CENTER);
-            section.add(emptyPanel, BorderLayout.CENTER);
-            return section;
-        }
-
-        JPanel grid = new JPanel(new GridLayout(0, 2, 20, 20));
-        grid.setOpaque(false);
-        for (CampaignTournament tournament : visibleTournaments) {
-            grid.add(buildTrophyRecordPanel(tournament));
-        }
-        section.add(grid, BorderLayout.CENTER);
-        return section;
-    }
-
-    private JPanel buildLeagueTrophySection() {
-        JPanel section = new JPanel(new BorderLayout(10, 10));
-        section.setOpaque(false);
-        section.setBorder(new EmptyBorder(18, 0, 0, 0));
-
-        JLabel title = new JLabel("League Trophies", SwingConstants.CENTER);
-        title.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-        title.setForeground(new Color(20, 35, 65));
-        section.add(title, BorderLayout.NORTH);
-
-        List<CampaignLeagueDivision> divisions = getVisibleLeagueTrophyDivisions();
-        if (divisions.isEmpty()) {
-            section.add(makeCenteredDisplayMessage("No League records match those filters."), BorderLayout.CENTER);
-            return section;
-        }
-
-        JPanel grid = new JPanel(new GridLayout(0, 1, 0, 14));
-        grid.setOpaque(false);
-        for (CampaignLeagueDivision division : divisions) {
-            grid.add(buildLeagueRecordPanel(division));
-        }
-        section.add(grid, BorderLayout.CENTER);
-        return section;
-    }
-
-    private JPanel buildTrophyFilterPanel() {
-        JPanel filterPanel = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 4));
-        filterPanel.setOpaque(false);
-
-        JLabel showLabel = new JLabel("Show:");
-        showLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(12, (int) (14 * (cardSize / 275.0)))));
-        showLabel.setForeground(new Color(20, 35, 65));
-        filterPanel.add(showLabel);
-
-        JComboBox<String> typeBox = new JComboBox<String>(new String[] {
-                TROPHY_TYPE_ALL,
-                TROPHY_TYPE_TOURNAMENTS,
-                TROPHY_TYPE_ERAS,
-                TROPHY_TYPE_TAGS,
-                TROPHY_TYPE_LEAGUES
-        });
-        typeBox.setSelectedItem(trophyTypeFilter);
-        typeBox.addActionListener(e -> {
-            Object selected = typeBox.getSelectedItem();
-            trophyTypeFilter = selected == null ? TROPHY_TYPE_ALL : selected.toString();
-            displayTrophyCabinet();
-        });
-        filterPanel.add(typeBox);
-
-        JLabel statusLabel = new JLabel("Status:");
-        statusLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(12, (int) (14 * (cardSize / 275.0)))));
-        statusLabel.setForeground(new Color(20, 35, 65));
-        filterPanel.add(statusLabel);
-
-        JComboBox<String> statusBox = new JComboBox<String>(new String[] {
-                TROPHY_STATUS_ALL,
-                TROPHY_STATUS_WON,
-                TROPHY_STATUS_ENTERED,
-                TROPHY_STATUS_ELIGIBLE,
-                TROPHY_STATUS_LOCKED
-        });
-        statusBox.setSelectedItem(trophyStatusFilter);
-        statusBox.addActionListener(e -> {
-            Object selected = statusBox.getSelectedItem();
-            trophyStatusFilter = selected == null ? TROPHY_STATUS_ALL : selected.toString();
-            displayTrophyCabinet();
-        });
-        filterPanel.add(statusBox);
-
-        JLabel sortLabel = new JLabel("Sort:");
-        sortLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(12, (int) (14 * (cardSize / 275.0)))));
-        sortLabel.setForeground(new Color(20, 35, 65));
-        filterPanel.add(sortLabel);
-
-        JComboBox<String> sortBox = new JComboBox<String>(new String[] {
-                TROPHY_SORT_DEFAULT,
-                TROPHY_SORT_TITLES,
-                TROPHY_SORT_BEST_FINISH,
-                TROPHY_SORT_ELIGIBLE,
-                TROPHY_SORT_ATTEMPTS,
-                TROPHY_SORT_ALPHABETICAL
-        });
-        sortBox.setSelectedItem(trophySortMode);
-        sortBox.addActionListener(e -> {
-            Object selected = sortBox.getSelectedItem();
-            trophySortMode = selected == null ? TROPHY_SORT_DEFAULT : selected.toString();
-            displayTrophyCabinet();
-        });
-        filterPanel.add(sortBox);
-
-        JButton resetButton = makeDashboardButton("Reset");
-        resetButton.addActionListener(e -> {
-            trophyTypeFilter = TROPHY_TYPE_ALL;
-            trophyStatusFilter = TROPHY_STATUS_ALL;
-            trophySortMode = TROPHY_SORT_DEFAULT;
-            displayTrophyCabinet();
-        });
-        filterPanel.add(resetButton);
-
-        return filterPanel;
-    }
-
-    private boolean shouldShowTournamentTrophies() {
-        return !TROPHY_TYPE_LEAGUES.equals(trophyTypeFilter);
-    }
-
-    private boolean shouldShowLeagueTrophies() {
-        return TROPHY_TYPE_ALL.equals(trophyTypeFilter) || TROPHY_TYPE_LEAGUES.equals(trophyTypeFilter);
-    }
-
-    private List<CampaignLeagueDivision> getVisibleLeagueTrophyDivisions() {
-        ArrayList<CampaignLeagueDivision> divisions = new ArrayList<CampaignLeagueDivision>();
-        if (campaign == null) {
-            return divisions;
-        }
-
-        for (CampaignLeagueDivision division : campaign.getLeagueDivisions()) {
-            if (matchesLeagueTrophyStatusFilter(division)) {
-                divisions.add(division);
+    private void displayObjectives() {
+        selectCampaignSection(CampaignSection.COLLECTION);
+        leaveRosterScreen();
+        CampaignObjectiveProgress progress = campaign.getPlayer().getObjectiveProgress();
+        displayTitleLabel.setText("Objectives");
+        displayPanel.removeAll();
+        displayPanel.setLayout(new BorderLayout(0, 6));
+        showRosterHeader("Objectives");
+        displayPanel.add(new CampaignObjectivesPanel(deckArt, progress, this::playButtonSound, objective -> {
+            playButtonSound();
+            if (!campaign.collectObjectiveReward(objective)) {
+                showShortDialog("Collect Reward", "Could not save this reward claim. Please try again.", true);
+                return false;
             }
-        }
-        sortLeagueTrophyDivisions(divisions);
-        return divisions;
-    }
-
-    private boolean matchesLeagueTrophyStatusFilter(CampaignLeagueDivision division) {
-        if (division == null || TROPHY_STATUS_ALL.equals(trophyStatusFilter)) {
+            refreshDashboard();
             return true;
-        }
-
-        CampaignLeagueRecord record = campaign.getLeagueRecord(division);
-        boolean titleWon = hasLeagueTitle(record);
-        boolean entered = record.getSeasonsPlayed() > 0;
-        CampaignPlayer player = campaign.getPlayer();
-        int collectionSize = player == null ? 0 : player.getCollectionSize();
-        boolean eligible = division.isUnlockedByCollectionSize(collectionSize);
-
-        if (TROPHY_STATUS_WON.equals(trophyStatusFilter)) {
-            return titleWon;
-        }
-        if (TROPHY_STATUS_ENTERED.equals(trophyStatusFilter)) {
-            return entered;
-        }
-        if (TROPHY_STATUS_ELIGIBLE.equals(trophyStatusFilter)) {
-            return eligible;
-        }
-        if (TROPHY_STATUS_LOCKED.equals(trophyStatusFilter)) {
-            return !eligible;
-        }
-        return true;
-    }
-
-    private void sortLeagueTrophyDivisions(List<CampaignLeagueDivision> divisions) {
-        if (divisions == null || divisions.size() <= 1) {
-            return;
-        }
-
-        if (TROPHY_SORT_TITLES.equals(trophySortMode)) {
-            Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-                @Override
-                public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                    int cmp = boolScore(hasLeagueTitle(campaign.getLeagueRecord(b)))
-                            - boolScore(hasLeagueTitle(campaign.getLeagueRecord(a)));
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return a.getDivisionNumber() - b.getDivisionNumber();
-                }
-            });
-        } else if (TROPHY_SORT_BEST_FINISH.equals(trophySortMode)) {
-            Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-                @Override
-                public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                    int cmp = campaign.getLeagueRecord(b).getBestWins()
-                            - campaign.getLeagueRecord(a).getBestWins();
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return a.getDivisionNumber() - b.getDivisionNumber();
-                }
-            });
-        } else if (TROPHY_SORT_ATTEMPTS.equals(trophySortMode)) {
-            Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-                @Override
-                public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                    int cmp = campaign.getLeagueRecord(b).getSeasonsPlayed()
-                            - campaign.getLeagueRecord(a).getSeasonsPlayed();
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return a.getDivisionNumber() - b.getDivisionNumber();
-                }
-            });
-        } else if (TROPHY_SORT_ELIGIBLE.equals(trophySortMode)) {
-            Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-                @Override
-                public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                    int cmp = getLeagueTrophyEligibilityRank(a) - getLeagueTrophyEligibilityRank(b);
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    cmp = getLeagueCardsNeeded(a) - getLeagueCardsNeeded(b);
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return a.getDivisionNumber() - b.getDivisionNumber();
-                }
-            });
-        } else if (TROPHY_SORT_ALPHABETICAL.equals(trophySortMode)) {
-            Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-                @Override
-                public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                    return a.getDisplayName().compareToIgnoreCase(b.getDisplayName());
-                }
-            });
-        } else {
-            Collections.sort(divisions, new Comparator<CampaignLeagueDivision>() {
-                @Override
-                public int compare(CampaignLeagueDivision a, CampaignLeagueDivision b) {
-                    return a.getDivisionNumber() - b.getDivisionNumber();
-                }
-            });
-        }
-    }
-
-    private int boolScore(boolean value) {
-        return value ? 1 : 0;
-    }
-
-    private int getLeagueTrophyEligibilityRank(CampaignLeagueDivision division) {
-        CampaignLeagueRecord record = campaign.getLeagueRecord(division);
-        if (hasLeagueTitle(record)) {
-            return 0;
-        }
-        CampaignPlayer player = campaign.getPlayer();
-        int collectionSize = player == null ? 0 : player.getCollectionSize();
-        if (division.isUnlockedByCollectionSize(collectionSize)) {
-            return 1;
-        }
-        return 2;
-    }
-
-    private int getLeagueCardsNeeded(CampaignLeagueDivision division) {
-        if (division == null || campaign == null || campaign.getPlayer() == null) {
-            return Integer.MAX_VALUE;
-        }
-        return Math.max(0, division.getMinimumCollectionSize() - campaign.getPlayer().getCollectionSize());
-    }
-
-    private int getLeagueTitleCount() {
-        if (campaign == null) {
-            return 0;
-        }
-        int count = 0;
-        for (CampaignLeagueDivision division : campaign.getLeagueDivisions()) {
-            if (hasLeagueTitle(campaign.getLeagueRecord(division))) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private int getPerfectLeagueSeasonCount() {
-        if (campaign == null) {
-            return 0;
-        }
-        int count = 0;
-        for (CampaignLeagueDivision division : campaign.getLeagueDivisions()) {
-            count += campaign.getLeagueRecord(division).getPerfectSeasons();
-        }
-        return count;
-    }
-
-    private boolean hasLeagueTitle(CampaignLeagueRecord record) {
-        return record != null
-                && record.getBestWins() >= CampaignLeagueDivision.THIRD_REWARD_WIN_THRESHOLD;
-    }
-
-    private List<CampaignTournament> getVisibleTrophyTournaments() {
-        ArrayList<CampaignTournament> tournaments = new ArrayList<CampaignTournament>();
-
-        if (TROPHY_TYPE_LEAGUES.equals(trophyTypeFilter)) {
-            return tournaments;
-        } else if (TROPHY_TYPE_ERAS.equals(trophyTypeFilter)) {
-            tournaments.addAll(campaign.getEraTournaments());
-        } else if (TROPHY_TYPE_TAGS.equals(trophyTypeFilter)) {
-            tournaments.addAll(campaign.getTagTournaments());
-        } else {
-            tournaments.addAll(campaign.getEraTournaments());
-            tournaments.addAll(campaign.getTagTournaments());
-        }
-
-        ArrayList<CampaignTournament> filtered = new ArrayList<CampaignTournament>();
-        for (CampaignTournament tournament : tournaments) {
-            if (matchesTrophyStatusFilter(tournament)) {
-                filtered.add(tournament);
-            }
-        }
-
-        sortTrophyTournaments(filtered);
-        return filtered;
-    }
-
-    private boolean matchesTrophyStatusFilter(CampaignTournament tournament) {
-        if (tournament == null || TROPHY_STATUS_ALL.equals(trophyStatusFilter)) {
-            return true;
-        }
-
-        CampaignTournamentRecord record = campaign.getTournamentRecord(tournament);
-        int owned = campaign.getOwnedCountForTournament(tournament);
-        int required = tournament.getRequiredCards();
-
-        if (TROPHY_STATUS_WON.equals(trophyStatusFilter)) {
-            return record.hasWonTitle();
-        }
-        if (TROPHY_STATUS_ENTERED.equals(trophyStatusFilter)) {
-            return record.getAttempts() > 0;
-        }
-        if (TROPHY_STATUS_ELIGIBLE.equals(trophyStatusFilter)) {
-            return owned >= required;
-        }
-        if (TROPHY_STATUS_LOCKED.equals(trophyStatusFilter)) {
-            return owned < required;
-        }
-        return true;
-    }
-
-    private void sortTrophyTournaments(List<CampaignTournament> tournaments) {
-        if (tournaments == null || tournaments.size() <= 1) {
-            return;
-        }
-
-        if (TROPHY_SORT_TITLES.equals(trophySortMode)) {
-            Collections.sort(tournaments, new Comparator<CampaignTournament>() {
-                @Override
-                public int compare(CampaignTournament a, CampaignTournament b) {
-                    int cmp = campaign.getTournamentRecord(b).getTitles()
-                            - campaign.getTournamentRecord(a).getTitles();
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return compareTrophyDefault(a, b);
-                }
-            });
-        } else if (TROPHY_SORT_BEST_FINISH.equals(trophySortMode)) {
-            Collections.sort(tournaments, new Comparator<CampaignTournament>() {
-                @Override
-                public int compare(CampaignTournament a, CampaignTournament b) {
-                    int cmp = campaign.getTournamentRecord(b).getBestFinish()
-                            - campaign.getTournamentRecord(a).getBestFinish();
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return compareTrophyDefault(a, b);
-                }
-            });
-        } else if (TROPHY_SORT_ELIGIBLE.equals(trophySortMode)) {
-            Collections.sort(tournaments, new Comparator<CampaignTournament>() {
-                @Override
-                public int compare(CampaignTournament a, CampaignTournament b) {
-                    int cmp = getTrophyEligibilityRank(a) - getTrophyEligibilityRank(b);
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    cmp = getTrophyCardsNeeded(a) - getTrophyCardsNeeded(b);
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return compareTrophyDefault(a, b);
-                }
-            });
-        } else if (TROPHY_SORT_ATTEMPTS.equals(trophySortMode)) {
-            Collections.sort(tournaments, new Comparator<CampaignTournament>() {
-                @Override
-                public int compare(CampaignTournament a, CampaignTournament b) {
-                    int cmp = campaign.getTournamentRecord(b).getAttempts()
-                            - campaign.getTournamentRecord(a).getAttempts();
-                    if (cmp != 0) {
-                        return cmp;
-                    }
-                    return compareTrophyDefault(a, b);
-                }
-            });
-        } else if (TROPHY_SORT_ALPHABETICAL.equals(trophySortMode)) {
-            Collections.sort(tournaments, new Comparator<CampaignTournament>() {
-                @Override
-                public int compare(CampaignTournament a, CampaignTournament b) {
-                    String aName = a == null ? "" : a.getTournamentName();
-                    String bName = b == null ? "" : b.getTournamentName();
-                    return aName.compareToIgnoreCase(bName);
-                }
-            });
-        } else {
-            Collections.sort(tournaments, new Comparator<CampaignTournament>() {
-                @Override
-                public int compare(CampaignTournament a, CampaignTournament b) {
-                    return compareTrophyDefault(a, b);
-                }
-            });
-        }
-    }
-
-    private int compareTrophyDefault(CampaignTournament a, CampaignTournament b) {
-        boolean aEra = a != null && a.isEraTournament();
-        boolean bEra = b != null && b.isEraTournament();
-        if (aEra && !bEra) {
-            return -1;
-        }
-        if (!aEra && bEra) {
-            return 1;
-        }
-
-        if (aEra && bEra) {
-            return getEraChronologyIndexByName(a.getScopeName()) - getEraChronologyIndexByName(b.getScopeName());
-        }
-
-        String aName = a == null ? "" : a.getTournamentName();
-        String bName = b == null ? "" : b.getTournamentName();
-        return aName.compareToIgnoreCase(bName);
-    }
-
-    private int getEraChronologyIndexByName(String eraName) {
-        if (eraName == null || campaign == null) {
-            return Integer.MAX_VALUE - 1;
-        }
-        List<CampaignTournament> tournaments = campaign.getEraTournaments();
-        for (int i = 0; i < tournaments.size(); i++) {
-            CampaignTournament tournament = tournaments.get(i);
-            if (tournament != null && safeEqualsIgnoreCase(eraName, tournament.getScopeName())) {
-                return i;
-            }
-        }
-        return Integer.MAX_VALUE - 1;
-    }
-
-    private int getTrophyEligibilityRank(CampaignTournament tournament) {
-        CampaignTournamentRecord record = campaign.getTournamentRecord(tournament);
-        if (record.hasWonTitle()) {
-            return 0;
-        }
-        if (campaign.getOwnedCountForTournament(tournament) >= tournament.getRequiredCards()) {
-            return 1;
-        }
-        return 2;
-    }
-
-    private int getTrophyCardsNeeded(CampaignTournament tournament) {
-        if (tournament == null) {
-            return Integer.MAX_VALUE;
-        }
-        int owned = campaign.getOwnedCountForTournament(tournament);
-        int required = tournament.getRequiredCards();
-        return Math.max(0, required - owned);
-    }
-
-    private JPanel buildTrophyRecordPanel(CampaignTournament tournament) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        boolean active = campaign.isTournamentActive(tournament);
-        CampaignTournamentRecord record = campaign.getTournamentRecord(tournament);
-        boolean champion = record.hasWonTitle();
-        panel.setBackground(champion ? new Color(255, 248, 220) : new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(champion ? new Color(190, 150, 50) : new Color(180, 160, 120), 2),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-
-        int owned = campaign.getOwnedCountForTournament(tournament);
-        int required = tournament.getRequiredCards();
-        String entryStatus = owned >= required
-                ? "Entry: Eligible (" + owned + "/" + required + ")"
-                : "Entry: Need " + (required - owned) + " more (" + owned + "/" + required + ")";
-        String activeStatus = active ? "Active Now" : "Rotated Out";
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(tournament.getTournamentName()) + "</b><br>"
-                        + escapeHtml(getTournamentScopeLabel(tournament)) + ": "
-                        + escapeHtml(tournament.getScopeName()) + "<br>"
-                        + escapeHtml(activeStatus) + "<br>"
-                        + escapeHtml(entryStatus)
-                        + "<br><br>Best Finish: <b>" + escapeHtml(record.getBestFinishLabel()) + "</b><br>"
-                        + "Titles: " + record.getTitles() + "<br>"
-                        + "Attempts: " + record.getAttempts() + "<br>"
-                        + "Last Result: " + escapeHtml(record.getLastResult())
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-        return panel;
+        }), BorderLayout.CENTER);
+        updateDisplayPanel();
     }
 
     private void displayStoreDashboard() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
+        if (campaign == null || displayPanel == null) return;
+        List<CampaignStorePanel.Entry> entries = new ArrayList<>();
+        entries.add(storePack(CampaignEconomy.CAMPAIGN_TRAIL_PACK, campaign.getCampaignTrailPack(),
+                "campaign-trail-pack.png"));
+        entries.add(storePack(CampaignEconomy.STANDARD_PACK, campaign.getStandardPack(), "standard-pack.png"));
+        entries.add(storePack(CampaignEconomy.ELITE_PACK, campaign.getElitePack(), "elite-pack.png"));
+        entries.add(storePack(CampaignEconomy.FILLER_PACK, campaign.getFillerPack(), "filler-pack.png"));
+        entries.add(storePack(CampaignEconomy.STAR_PACK, campaign.getStarPack(), "star-pack.png"));
+        entries.add(storeFamily(CampaignEconomy.ERA_PROSPECT_PACK, ERA_FAMILY_COVER, null,
+                "Choose Era", this::displayEraProspectDashboard));
+        entries.add(storeFamily(CampaignEconomy.TAG_PROSPECT_PACK, TAG_FAMILY_COVER, "Most tags",
+                "Choose Tag", this::displayTagProspectDashboard));
+        entries.add(storeFamily(CampaignEconomy.STATE_CAMPAIGN_TRAIL_PACK, STATE_TRAIL_COVER, null,
+                "Choose State", this::displayStateCampaignTrailDashboard));
+        entries.add(storeFamily(CampaignEconomy.IDEOLOGY_STAR_PACK, "star-pack.png", null,
+                "Choose Ideology", this::displayIdeologyStarDashboard));
+        showStoreScreen("Store", "", entries, null);
+    }
 
-        if (displayPanel == null) {
-            return;
-        }
+    private CampaignStorePanel.Entry storePack(CampaignEconomy.PackDefinition definition,
+            CampaignPack pack, String art) {
+        return new CampaignStorePanel.Entry(definition.getDisplayName(), art, definition.getCardCount(),
+                definition.getMinRating(), definition.getMaxRating(), null, pack.getCost(), "",
+                "Open Pack", pack.hasEligibleCards(),
+                () -> openStorePackFromUI(definition.getDisplayName(), art, pack, this::displayStoreDashboard,
+                        () -> campaign.buyPack(definition.getDisplayName(), pack)));
+    }
 
-        displayTitleLabel.setText("Store");
+    private CampaignStorePanel.Entry storeFamily(CampaignEconomy.PackDefinition definition,
+            String art, String priceLabel, String action, Runnable choose) {
+        return new CampaignStorePanel.Entry(definition.getDisplayName(), art, definition.getCardCount(),
+                definition.getMinRating(), definition.getMaxRating(), priceLabel, definition.getCostPC(), "",
+                action, true, choose);
+    }
+
+    private void showStoreScreen(String heading, String note, List<CampaignStorePanel.Entry> entries,
+            Runnable back) {
+        showStoreScreen(heading, note, entries, back, Collections.emptyList());
+    }
+
+    private void showStoreScreen(String heading, String note, List<CampaignStorePanel.Entry> entries,
+            Runnable back, List<String> jumpChoices) {
+        if (displayPanel == null || campaign == null || campaign.getPlayer() == null) return;
+        selectCampaignSection(CampaignSection.STORE);
+        leaveRosterScreen();
+        displayTitleLabel.setText(heading);
+        if (storeArt == null) storeArt = new CampaignStorePanel.Art(this::findResource, imageCache);
         displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(30, 30, 30, 30));
-
-        JLabel intro = new JLabel(
-                "<html><center>Open packs to expand your collection and improve your active deck. "
-                        + "Duplicate cards are automatically sold for Political Capital.</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(16, (int) (18 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(35, 35, 35));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        JPanel choices = new JPanel(new GridLayout(0, 3, 24, 24));
-        choices.setOpaque(false);
-        choices.add(buildPackChoicePanel("Campaign Trail Pack", campaign.getCampaignTrailPack(),
-                "1 Candidate", "0.0-10.0 rating",
-                "Cheap chaos reroll. Any card can show up."));
-        choices.add(buildPackChoicePanel("Filler Pack", campaign.getFillerPack(),
-                "5 Candidates", "0.0-3.0 rating",
-                "Cheap depth and early collection filler."));
-        choices.add(buildPackChoicePanel("Star Pack", campaign.getStarPack(),
-                "1 Candidate", "3.5-10.0 rating",
-                "Single-card gamble with a stronger floor."));
-        choices.add(buildPackChoicePanel("Standard Pack", campaign.getStandardPack(),
-                "5 Candidates", "2.0-10.0 rating",
-                "Balanced collection growth and active-deck upgrades."));
-        choices.add(buildPackChoicePanel("Elite Pack", campaign.getElitePack(),
-                "3 Candidates", "4.0-10.0 rating",
-                "Premium high-end hunting for your active deck."));
-        choices.add(buildEraProspectStorePanel());
-        choices.add(buildTagProspectStorePanel());
-        choices.add(buildStateCampaignTrailStorePanel());
-        choices.add(buildIdeologyStarStorePanel());
-
-        wrapper.add(choices, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        displayPanel.setLayout(new BorderLayout());
+        displayPanel.add(new CampaignStorePanel(storeArt, heading, note, entries,
+                () -> campaign.getPlayer().getPC(), back, jumpChoices, this::playButtonSound), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-
-    private JPanel buildEraProspectStorePanel() {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBackground(new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(16, 16, 16, 16)
-        ));
-
-        int cost = campaign.getEraProspectPackCost();
-        String affordText = "";
-        if (campaign != null && campaign.getPlayer() != null) {
-            if (campaign.getPlayer().getPC() >= cost) {
-                affordText = "<br><br>You can afford this pack.";
-            } else {
-                int needed = cost - campaign.getPlayer().getPC();
-                affordText = "<br><br>Need " + CampaignMode.formatPC(needed) + " more.";
-            }
-        }
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>Era Prospect Pack</b><br><br>"
-                        + "5 Candidates<br>"
-                        + "Active era only, 0.0-4.0 rating<br>"
-                        + "Cost: " + CampaignMode.formatPC(cost) + "<br><br>"
-                        + "Targeted progress for currently active tournaments."
-                        + affordText
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (17 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton chooseButton = makeDashboardButton("Choose Era");
-        chooseButton.addActionListener(e -> displayEraProspectDashboard());
-        panel.add(chooseButton, BorderLayout.SOUTH);
-
-        return panel;
-    }
 
     private void displayEraProspectDashboard() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText("Era Prospect Packs");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(24, 24, 24, 24));
-
-        JLabel intro = new JLabel(
-                "<html><center>Choose an active era. Era Prospect Packs give 5 cards from that era, "
-                        + "rated 0.0-4.0, and rotate with tournaments every 3 real-world hours."
-                        + "<br>Active now: " + escapeHtml(campaign.getActiveEraNamesText())
-                        + " | Next rotation: " + escapeHtml(campaign.getTournamentRotationCountdownText())
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(35, 35, 35));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        JPanel choices = new JPanel(new GridLayout(0, 2, 22, 22));
-        choices.setOpaque(false);
+        List<CampaignStorePanel.Entry> entries = new ArrayList<>();
         for (CampaignTournament tournament : campaign.getActiveEraTournaments()) {
-            choices.add(buildEraProspectChoicePanel(tournament));
+            CampaignPack pack = campaign.getEraProspectPack(tournament);
+            String name = campaign.getEraProspectPackName(tournament);
+            entries.add(buildScopedPackEntry(name, prospectStoreCover(tournament), pack,
+                    CampaignEconomy.ERA_PROSPECT_PACK, tournamentPackDetail(tournament),
+                    this::displayEraProspectDashboard, () -> campaign.buyEraProspectPack(tournament)));
         }
-
-        wrapper.add(choices, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
-        updateDisplayPanel();
-    }
-
-    private JPanel buildEraProspectChoicePanel(CampaignTournament tournament) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBackground(new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(14, 14, 14, 14)
-        ));
-
-        int cost = campaign.getEraProspectPackCost();
-        int owned = campaign.getOwnedCountForTournament(tournament);
-        int required = tournament.getRequiredCards();
-        String affordText = campaign.getPlayer().getPC() >= cost
-                ? "You can afford this pack."
-                : "Need " + CampaignMode.formatPC(cost - campaign.getPlayer().getPC()) + " more.";
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(campaign.getEraProspectPackName(tournament)) + "</b><br>"
-                        + escapeHtml(tournament.getTournamentName()) + "<br><br>"
-                        + "Owned: " + owned + "/" + required + " for tournament entry<br>"
-                        + "5 cards, 0.0-4.0 rating<br>"
-                        + "Cost: " + CampaignMode.formatPC(cost) + "<br><br>"
-                        + escapeHtml(affordText)
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton openButton = makeDashboardButton("Open");
-        openButton.addActionListener(e -> openEraProspectPackFromUI(tournament));
-        panel.add(openButton, BorderLayout.SOUTH);
-
-        return panel;
-    }
-
-    private void openEraProspectPackFromUI(CampaignTournament tournament) {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
-        if (tournament == null) {
-            showShortDialog("Pack Error", "That era does not exist.", true);
-            return;
-        }
-
-        int cost = campaign.getEraProspectPackCost();
-        if (campaign.getPlayer().getPC() < cost) {
-            int needed = cost - campaign.getPlayer().getPC();
-            showShortDialog(
-                    "Not Enough Political Capital",
-                    "You need " + CampaignMode.formatPC(needed) + " more to open "
-                            + campaign.getEraProspectPackName(tournament) + ".\nCost: "
-                            + CampaignMode.formatPC(cost) + "\nCurrent balance: "
-                            + CampaignMode.formatPC(campaign.getPlayer().getPC()),
-                    true
-            );
-            return;
-        }
-
-        OperationResult result = captureBooleanOutput(() -> campaign.buyEraProspectPack(tournament));
-        appendLog(result.output);
-        refreshDashboard();
-
-        if (!result.success) {
-            showShortDialog(
-                    "Pack Error",
-                    result.output == null || result.output.trim().isEmpty()
-                            ? "Could not open " + campaign.getEraProspectPackName(tournament) + "."
-                            : result.output.trim(),
-                    true
-            );
-            return;
-        }
-
-        displayPackResult(campaign.getEraProspectPackName(tournament), result.output);
-    }
-
-
-    private JPanel buildTagProspectStorePanel() {
-        JPanel panel = buildTargetedStorePanelBase();
-
-        int cost = campaign.getTagProspectPackCost();
-        String affordText = buildAffordText(cost);
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>Tag Prospect Pack</b><br><br>"
-                        + "5 Candidates<br>"
-                        + "Active tag only, 0.0-4.0 rating<br>"
-                        + "Cost: " + CampaignMode.formatPC(cost) + "<br><br>"
-                        + "Targeted progress for currently active tag tournaments."
-                        + affordText
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (17 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton chooseButton = makeDashboardButton("Choose Tag");
-        chooseButton.addActionListener(e -> displayTagProspectDashboard());
-        panel.add(chooseButton, BorderLayout.SOUTH);
-        return panel;
+        showStoreScreen("Era Prospect Packs",
+                "Choose an active era. Next rotation in " + campaign.getTournamentRotationCountdownText() + ".",
+                entries, this::displayStoreDashboard);
     }
 
     private void displayTagProspectDashboard() {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText("Tag Prospect Packs");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(24, 24, 24, 24));
-
-        JLabel intro = new JLabel(
-                "<html><center>Choose an active tag. Tag Prospect Packs give 5 cards from that tag, "
-                        + "rated 0.0-4.0, and rotate with tag tournaments every 3 real-world hours."
-                        + "<br>Active now: " + escapeHtml(campaign.getActiveTagNamesText())
-                        + " | Next rotation: " + escapeHtml(campaign.getTournamentRotationCountdownText())
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(35, 35, 35));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        JPanel choices = new JPanel(new GridLayout(0, 2, 22, 22));
-        choices.setOpaque(false);
+        List<CampaignStorePanel.Entry> entries = new ArrayList<>();
         for (CampaignTournament tournament : campaign.getActiveTagTournaments()) {
-            choices.add(buildTagProspectChoicePanel(tournament));
+            CampaignPack pack = campaign.getTagProspectPack(tournament);
+            if (pack != null) {
+                String name = campaign.getTagProspectPackName(tournament);
+                entries.add(buildScopedPackEntry(name, prospectStoreCover(tournament), pack,
+                        CampaignEconomy.TAG_PROSPECT_PACK, tournamentPackDetail(tournament),
+                        this::displayTagProspectDashboard, () -> campaign.buyTagProspectPack(tournament)));
+            }
         }
-
-        wrapper.add(choices, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
-        updateDisplayPanel();
+        showStoreScreen("Tag Prospect Packs",
+                "Choose an active tag. Next rotation in " + campaign.getTournamentRotationCountdownText() + ".",
+                entries, this::displayStoreDashboard);
     }
 
-    private JPanel buildTagProspectChoicePanel(CampaignTournament tournament) {
-        JPanel panel = buildTargetedStorePanelBase();
-
-        int cost = campaign.getTagProspectPackCost();
-        int owned = campaign.getOwnedCountForTournament(tournament);
-        int required = tournament.getRequiredCards();
-        String affordText = campaign.getPlayer().getPC() >= cost
-                ? "You can afford this pack."
-                : "Need " + CampaignMode.formatPC(cost - campaign.getPlayer().getPC()) + " more.";
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(campaign.getTagProspectPackName(tournament)) + "</b><br>"
-                        + escapeHtml(tournament.getTournamentName()) + "<br><br>"
-                        + "Owned: " + owned + "/" + required + " for tournament entry<br>"
-                        + "5 cards, 0.0-4.0 rating<br>"
-                        + "Cost: " + CampaignMode.formatPC(cost) + "<br><br>"
-                        + escapeHtml(affordText)
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton openButton = makeDashboardButton("Open");
-        openButton.addActionListener(e -> openTagProspectPackFromUI(tournament));
-        panel.add(openButton, BorderLayout.SOUTH);
-        return panel;
-    }
-
-    private void openTagProspectPackFromUI(CampaignTournament tournament) {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
-            return;
-        }
-        if (tournament == null || !tournament.isTagTournament()) {
-            showShortDialog("Pack Error", "That tag does not exist.", true);
-            return;
-        }
-
-        int cost = campaign.getTagProspectPackCost();
-        if (campaign.getPlayer().getPC() < cost) {
-            int needed = cost - campaign.getPlayer().getPC();
-            showShortDialog(
-                    "Not Enough Political Capital",
-                    "You need " + CampaignMode.formatPC(needed) + " more to open "
-                            + campaign.getTagProspectPackName(tournament) + ".\nCost: "
-                            + CampaignMode.formatPC(cost) + "\nCurrent balance: "
-                            + CampaignMode.formatPC(campaign.getPlayer().getPC()),
-                    true
-            );
-            return;
-        }
-
-        OperationResult result = captureBooleanOutput(() -> campaign.buyTagProspectPack(tournament));
-        appendLog(result.output);
-        refreshDashboard();
-
-        if (!result.success) {
-            showShortDialog(
-                    "Pack Error",
-                    result.output == null || result.output.trim().isEmpty()
-                            ? "Could not open " + campaign.getTagProspectPackName(tournament) + "."
-                            : result.output.trim(),
-                    true
-            );
-            return;
-        }
-
-        displayPackResult(campaign.getTagProspectPackName(tournament), result.output);
-    }
-
-    private JPanel buildStateCampaignTrailStorePanel() {
-        JPanel panel = buildTargetedStorePanelBase();
-        int cost = campaign.getStateCampaignTrailPackCost();
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>State Campaign Trail Packs</b><br><br>"
-                        + "1 Candidate<br>"
-                        + "Chosen state, 0.0-10.0 rating<br>"
-                        + "Cost: " + CampaignMode.formatPC(cost) + "<br><br>"
-                        + "A slightly pricier targeted Campaign Trail Pack."
-                        + buildAffordText(cost)
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (17 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton chooseButton = makeDashboardButton("Choose State");
-        chooseButton.addActionListener(e -> displayStateCampaignTrailDashboard());
-        panel.add(chooseButton, BorderLayout.SOUTH);
-        return panel;
+    private String tournamentPackDetail(CampaignTournament tournament) {
+        return campaign.getOwnedCountForTournament(tournament) + " / " + tournament.getRequiredCards()
+                + " owned for tournament entry";
     }
 
     private void displayStateCampaignTrailDashboard() {
-        displayTargetedSinglePickerDashboard(
-                "State Campaign Trail Packs",
-                "Choose a state. State Campaign Trail Packs give 1 card from that state, rated 0.0-10.0.",
-                campaign.getAvailableStatePackStates(),
-                campaign.getStateCampaignTrailPackCost(),
-                "State",
-                selectedState -> openStateCampaignTrailPackFromUI(selectedState)
-        );
-    }
-
-    private void openStateCampaignTrailPackFromUI(String state) {
-        openNamedTargetedPackFromUI(
-                campaign.getStateCampaignTrailPackName(state),
-                campaign.getStateCampaignTrailPack(state),
-                () -> campaign.buyStateCampaignTrailPack(state)
-        );
-    }
-
-    private JPanel buildIdeologyStarStorePanel() {
-        JPanel panel = buildTargetedStorePanelBase();
-        int cost = campaign.getIdeologyStarPackCost();
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>Ideology Star Packs</b><br><br>"
-                        + "1 Candidate<br>"
-                        + "Chosen ideology, 3.5-10.0 rating<br>"
-                        + "Cost: " + CampaignMode.formatPC(cost) + "<br><br>"
-                        + "A slightly pricier targeted Star Pack."
-                        + buildAffordText(cost)
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (17 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton chooseButton = makeDashboardButton("Choose Ideology");
-        chooseButton.addActionListener(e -> displayIdeologyStarDashboard());
-        panel.add(chooseButton, BorderLayout.SOUTH);
-        return panel;
+        List<CampaignStorePanel.Entry> entries = new ArrayList<>();
+        List<String> states = campaign.getAvailableStatePackStates();
+        for (String state : states) {
+            CampaignPack pack = campaign.getStateCampaignTrailPack(state);
+            String name = campaign.getStateCampaignTrailPackName(state);
+            entries.add(buildScopedPackEntry(name, STATE_TRAIL_COVER, pack,
+                    CampaignEconomy.STATE_CAMPAIGN_TRAIL_PACK, eligiblePackDetail(pack),
+                    this::displayStateCampaignTrailDashboard, () -> campaign.buyStateCampaignTrailPack(state)));
+        }
+        showStoreScreen("State Campaign Trail Packs", "Choose a state to see its Campaign Trail Pack.",
+                entries, this::displayStoreDashboard, states);
     }
 
     private void displayIdeologyStarDashboard() {
-        displayTargetedSinglePickerDashboard(
-                "Ideology Star Packs",
-                "Choose an ideology. Ideology Star Packs give 1 card from that ideology, rated 3.5-10.0.",
-                campaign.getAvailableIdeologyPackIdeologies(),
-                campaign.getIdeologyStarPackCost(),
-                "Ideology",
-                selectedIdeology -> openIdeologyStarPackFromUI(selectedIdeology)
-        );
+        List<CampaignStorePanel.Entry> entries = new ArrayList<>();
+        for (String ideology : campaign.getAvailableIdeologyPackIdeologies()) {
+            CampaignPack pack = campaign.getIdeologyStarPack(ideology);
+            String name = campaign.getIdeologyStarPackName(ideology);
+            entries.add(buildScopedPackEntry(name, ideologyStoreCover(ideology), pack,
+                    CampaignEconomy.IDEOLOGY_STAR_PACK, eligiblePackDetail(pack),
+                    this::displayIdeologyStarDashboard, () -> campaign.buyIdeologyStarPack(ideology)));
+        }
+        showStoreScreen("Ideology Star Packs", "Choose an ideology to see its Star Pack.",
+                entries, this::displayStoreDashboard);
     }
 
-    private void openIdeologyStarPackFromUI(String ideology) {
-        openNamedTargetedPackFromUI(
-                campaign.getIdeologyStarPackName(ideology),
-                campaign.getIdeologyStarPack(ideology),
-                () -> campaign.buyIdeologyStarPack(ideology)
-        );
+    private String prospectStoreCover(CampaignTournament tournament) {
+        String scope = tournament.getScopeName().toLowerCase(Locale.ROOT).replace(' ', '-');
+        String file = scope + "-prospect-pack.png";
+        if (findResource("files/store/" + file) != null) {
+            return file;
+        }
+        return tournament.isEraTournament() ? ERA_FAMILY_COVER : TAG_FAMILY_COVER;
     }
 
-    private void displayTargetedSinglePickerDashboard(
-            String title, String introText, List<String> options, int cost, String labelText,
-            TargetedPackOpener opener
+    private static String ideologyStoreCover(String ideology) {
+        switch (ideology.toLowerCase(Locale.ROOT)) {
+            case "conservative":
+                return "conservative-star-pack.png";
+            case "libertarian":
+                return "libertarian-star-pack.png";
+            case "populist":
+                return "populist-star-pack.png";
+            case "progressive":
+                return "progressive-star-pack.png";
+            default:
+                return "star-pack.png";
+        }
+    }
+
+    private static String eligiblePackDetail(CampaignPack pack) {
+        int count = pack.eligibleCards().size();
+        return count + (count == 1 ? " eligible candidate" : " eligible candidates");
+    }
+
+    private CampaignStorePanel.Entry buildScopedPackEntry(
+            String name, String cover, CampaignPack pack, CampaignEconomy.PackDefinition definition,
+            String detail, Runnable rebuildShelf, PackPurchase purchase
     ) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText(title);
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(14, 14));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(16, 16));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(28, 28, 28, 28));
-
-        JLabel intro = new JLabel("<html><center>" + escapeHtml(introText)
-                + "<br>Cost: " + CampaignMode.formatPC(cost) + buildAffordText(cost)
-                + "</center></html>", SwingConstants.CENTER);
-        intro.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-        intro.setForeground(new Color(35, 35, 35));
-        wrapper.add(intro, BorderLayout.NORTH);
-
-        if (options == null || options.isEmpty()) {
-            JLabel empty = new JLabel("No eligible options found.", SwingConstants.CENTER);
-            empty.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (17 * (cardSize / 275.0)))));
-            empty.setForeground(new Color(90, 70, 55));
-            wrapper.add(empty, BorderLayout.CENTER);
-        } else {
-            JPanel picker = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 12));
-            picker.setOpaque(false);
-            JLabel label = new JLabel(labelText + ":");
-            label.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-            label.setForeground(new Color(35, 35, 35));
-            picker.add(label);
-
-            JComboBox<String> comboBox = new JComboBox<String>(options.toArray(new String[0]));
-            comboBox.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-            comboBox.setPreferredSize(new Dimension(Math.max(240, (int) (260 * (cardSize / 275.0))), 36));
-            picker.add(comboBox);
-
-            JButton openButton = makeDashboardButton("Open Pack");
-            openButton.addActionListener(e -> {
-                Object selected = comboBox.getSelectedItem();
-                if (selected != null) {
-                    opener.open(selected.toString());
-                }
-            });
-            picker.add(openButton);
-            wrapper.add(picker, BorderLayout.CENTER);
-        }
-
-        JPanel bottomButtons = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 8));
-        bottomButtons.setOpaque(false);
-        JButton backButton = makeDashboardButton("Back to Store");
-        backButton.addActionListener(e -> displayStoreDashboard());
-        bottomButtons.add(backButton);
-        wrapper.add(bottomButtons, BorderLayout.SOUTH);
-
-        displayPanel.add(wrapper, BorderLayout.NORTH);
-        updateDisplayPanel();
+        int candidateCount = Math.min(pack.cardCount(), pack.eligibleCards().size());
+        return new CampaignStorePanel.Entry(name, cover, candidateCount,
+                definition.getMinRating(), definition.getMaxRating(), null, pack.getCost(), detail,
+                "Open Pack", pack.hasEligibleCards(), () -> openStorePackFromUI(name, cover, pack, rebuildShelf, purchase));
     }
 
-    private void openNamedTargetedPackFromUI(String packName, CampaignPack pack, PackPurchase purchase) {
+    private void openStorePackFromUI(String packName, String cover, CampaignPack pack, Runnable rebuildShelf,
+            PackPurchase purchase) {
         if (campaign == null || campaign.getPlayer() == null) {
             showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
             return;
@@ -3871,19 +2132,11 @@ public class RunCampaignMode implements Runnable {
             return;
         }
         if (campaign.getPlayer().getPC() < pack.getCost()) {
-            int needed = pack.getCost() - campaign.getPlayer().getPC();
-            showShortDialog(
-                    "Not Enough Political Capital",
-                    "You need " + CampaignMode.formatPC(needed) + " more to open "
-                            + packName + ".\nCost: " + CampaignMode.formatPC(pack.getCost())
-                            + "\nCurrent balance: " + CampaignMode.formatPC(campaign.getPlayer().getPC()),
-                    true
-            );
+            showPackShortfall(packName, pack.getCost(), campaign.getPlayer().getPC());
             return;
         }
 
         OperationResult result = captureBooleanOutput(() -> purchase.buy());
-        appendLog(result.output);
         refreshDashboard();
 
         if (!result.success) {
@@ -3897,264 +2150,141 @@ public class RunCampaignMode implements Runnable {
             return;
         }
 
-        displayPackResult(packName, result.output);
-    }
-
-    private JPanel buildTargetedStorePanelBase() {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBackground(new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(16, 16, 16, 16)
-        ));
-        return panel;
-    }
-
-    private String buildAffordText(int cost) {
-        if (campaign != null && campaign.getPlayer() != null) {
-            if (campaign.getPlayer().getPC() >= cost) {
-                return "<br><br>You can afford this pack.";
+        CampaignStorePanel previous = showingMenu(CampaignStorePanel.class)
+                ? (CampaignStorePanel) displayPanel.getComponent(0) : null;
+        showPackOpenings(campaign.getOpenedPacks(), cover, null, null, () -> {
+            rebuildShelf.run();
+            if (previous != null && showingMenu(CampaignStorePanel.class)) {
+                ((CampaignStorePanel) displayPanel.getComponent(0)).restoreBrowsingFrom(previous);
             }
-            int needed = cost - campaign.getPlayer().getPC();
-            return "<br><br>Need " + CampaignMode.formatPC(needed) + " more.";
-        }
-        return "";
-    }
-
-    private interface TargetedPackOpener {
-        void open(String selectedValue);
+        });
     }
 
     private interface PackPurchase {
         boolean buy();
     }
 
-    private JPanel buildPackChoicePanel(
-            String packName, CampaignPack pack, String cardCountText,
-            String ratingText, String flavorText
-    ) {
-        JPanel panel = new JPanel(new BorderLayout(10, 10));
-        panel.setBackground(new Color(255, 250, 235));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 2),
-                new EmptyBorder(16, 16, 16, 16)
-        ));
-
-        String affordText = "";
-        if (campaign != null && campaign.getPlayer() != null && pack != null) {
-            if (campaign.getPlayer().getPC() >= pack.getCost()) {
-                affordText = "<br><br>You can afford this pack.";
-            } else {
-                int needed = pack.getCost() - campaign.getPlayer().getPC();
-                affordText = "<br><br>Need " + CampaignMode.formatPC(needed) + " more.";
-            }
-        }
-
-        JLabel details = new JLabel(
-                "<html><center>"
-                        + "<b>" + escapeHtml(packName) + "</b><br><br>"
-                        + escapeHtml(cardCountText) + "<br>"
-                        + escapeHtml(ratingText) + "<br>"
-                        + "Cost: " + CampaignMode.formatPC(pack.getCost()) + "<br><br>"
-                        + escapeHtml(flavorText)
-                        + affordText
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        details.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (17 * (cardSize / 275.0)))));
-        details.setForeground(new Color(20, 35, 65));
-        panel.add(details, BorderLayout.CENTER);
-
-        JButton openButton = makeDashboardButton("Open");
-        openButton.addActionListener(e -> openPackFromUI(packName, pack));
-        panel.add(openButton, BorderLayout.SOUTH);
-
-        return panel;
-    }
-
-    private void openPackFromUI(String packName, CampaignPack pack) {
-        if (campaign == null || campaign.getPlayer() == null) {
-            showShortDialog("No Campaign Loaded", "Start or continue a campaign first.", true);
+    private void displaySetsDashboard() {
+        if (campaign == null || campaign.getPlayer() == null || displayPanel == null) {
             return;
         }
-        if (pack == null) {
-            showShortDialog("Pack Error", "That pack does not exist.", true);
-            return;
-        }
-        if (campaign.getPlayer().getPC() < pack.getCost()) {
-            int needed = pack.getCost() - campaign.getPlayer().getPC();
-            showShortDialog(
-                    "Not Enough Political Capital",
-                    "You need " + CampaignMode.formatPC(needed) + " more to open "
-                            + packName + ".\nCost: " + CampaignMode.formatPC(pack.getCost())
-                            + "\nCurrent balance: " + CampaignMode.formatPC(campaign.getPlayer().getPC()),
-                    true
-            );
-            return;
-        }
-
-        OperationResult result = captureBooleanOutput(() -> campaign.buyPack(packName, pack));
-        appendLog(result.output);
-        refreshDashboard();
-
-        if (!result.success) {
-            showShortDialog(
-                    "Pack Error",
-                    result.output == null || result.output.trim().isEmpty()
-                            ? "Could not open " + packName + "."
-                            : result.output.trim(),
-                    true
-            );
-            return;
-        }
-
-        displayPackResult(packName, result.output);
-    }
-
-    private void displayPackResult(String packName, String output) {
-        cancelCollectionLoadWorker();
-        showingActiveDeckCards = false;
-        showingCollectionCards = false;
-
-        if (displayPanel == null) {
-            return;
-        }
-
-        displayTitleLabel.setText(packName + " Result");
+        selectCampaignSection(CampaignSection.SETS);
+        leaveRosterScreen();
+        displayTitleLabel.setText("Sets");
         displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout(12, 12));
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel resultPanel = new JPanel(new BorderLayout(12, 12));
-        resultPanel.setBackground(new Color(255, 253, 245));
-        resultPanel.setBorder(new EmptyBorder(18, 18, 18, 18));
-
-        JPanel topPanel = new JPanel(new BorderLayout(12, 12));
-        topPanel.setOpaque(false);
-
-        JLabel headline = new JLabel(
-                "<html><center><b>Opened " + escapeHtml(packName) + "</b><br>"
-                        + escapeHtml(buildPackResultSummary(output))
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        headline.setFont(new Font("Dialog", Font.BOLD, Math.max(16, (int) (19 * (cardSize / 275.0)))));
-        headline.setForeground(new Color(20, 35, 65));
-        topPanel.add(headline, BorderLayout.NORTH);
-
-        List<President> pulledCards = extractPresidentsFromPackOutput(output);
-        if (!pulledCards.isEmpty()) {
-            int imageWidth = getPackResultCardImageWidth();
-            int columns = getPackResultColumnCount(imageWidth, pulledCards.size());
-            JPanel cardGrid = new JPanel(new GridLayout(0, columns, 20, 20));
-            cardGrid.setBackground(new Color(255, 253, 245));
-            cardGrid.setBorder(new EmptyBorder(8, 0, 10, 0));
-
-            for (President president : pulledCards) {
-                cardGrid.add(buildPresidentCardPanel(president, imageWidth));
-            }
-            topPanel.add(cardGrid, BorderLayout.CENTER);
+        displayPanel.setLayout(new BorderLayout());
+        if (setsPanel == null || !setsPanel.showsPlayer(campaign.getPlayer())) {
+            setsPanel = new CampaignSetsPanel(campaign, this::redeemSetFromUI, this::displayDuplicateInventory,
+                    imageCache, this::playButtonSound, this::inspectWorkspaceCard);
+        } else {
+            setsPanel.refreshFromCollection();
         }
-
-        resultPanel.add(topPanel, BorderLayout.NORTH);
-
-        JTextArea summaryArea = new JTextArea(output == null || output.trim().isEmpty()
-                ? "Pack opened."
-                : output.trim());
-        summaryArea.setEditable(false);
-        summaryArea.setLineWrap(true);
-        summaryArea.setWrapStyleWord(true);
-        summaryArea.setFont(new Font("Monospaced", Font.PLAIN,
-                Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        summaryArea.setBackground(new Color(255, 253, 245));
-        summaryArea.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 1),
-                new EmptyBorder(10, 10, 10, 10)
-        ));
-        resultPanel.add(summaryArea, BorderLayout.CENTER);
-
-        JPanel followUpButtons = new JPanel(new GridLayout(1, 2, 18, 0));
-        followUpButtons.setOpaque(false);
-        followUpButtons.setBorder(new EmptyBorder(4, 0, 0, 0));
-
-        JButton backToStoreButton = makeDashboardButton("Back to Store");
-        backToStoreButton.addActionListener(e -> displayStoreDashboard());
-        JButton viewDeckButton = makeDashboardButton("Active Deck");
-        viewDeckButton.addActionListener(e -> displayActiveDeckCards());
-
-        followUpButtons.add(backToStoreButton);
-        followUpButtons.add(viewDeckButton);
-        resultPanel.add(followUpButtons, BorderLayout.SOUTH);
-
-        displayPanel.add(resultPanel, BorderLayout.CENTER);
+        displayPanel.add(setsPanel, BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private String buildPackResultSummary(String output) {
-        if (output == null || output.trim().isEmpty()) {
-            return "Pack opened.";
+    private void redeemSetFromUI(CampaignSet set, List<President> selection) {
+        OperationResult result = captureBooleanOutput(() -> campaign.redeemSet(set, selection));
+        refreshDashboard();
+        if (!result.success) {
+            showShortDialog("Set unavailable", result.output.trim().isEmpty()
+                    ? "Your collection changed. Review this set and try again." : result.output.trim(), true);
+            displaySetsDashboard();
+            return;
         }
-
-        String[] lines = output.split("\\r?\\n");
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (trimmed.startsWith("Summary:")) {
-                return trimmed;
-            }
-        }
-        return "Pack opened.";
+        setsPanel.clearRedeemedSelection();
+        showPackOpenings(campaign.getOpenedPacks(), null, set, null, this::displaySetsDashboard);
     }
 
-    private List<President> extractPresidentsFromPackOutput(String output) {
-        java.util.List<President> cards = new java.util.ArrayList<President>();
-        if (output == null || output.trim().isEmpty() || campaign == null) {
-            return cards;
-        }
-
-        String[] lines = output.split("\\r?\\n");
-        for (String line : lines) {
-            String cardName = extractCardNameFromPackLine(line);
-            if (cardName == null || cardName.trim().isEmpty()) {
-                continue;
-            }
-
-            President president = findPresidentByName(cardName.trim());
-            if (president != null) {
-                cards.add(president);
-            }
-        }
-        return cards;
-    }
-
-    private String extractCardNameFromPackLine(String line) {
-        if (line == null) {
+    private JButton makeQuicksellButton(CampaignMode owner, long revealId) {
+        int offerCount = owner.getPendingQuicksellCount();
+        if (offerCount == 0) {
             return null;
         }
-
-        Matcher newCardMatcher = NEW_CARD_PATTERN.matcher(line);
-        if (newCardMatcher.matches()) {
-            return newCardMatcher.group(1);
-        }
-
-        Matcher duplicateMatcher = DUPLICATE_CARD_PATTERN.matcher(line);
-        if (duplicateMatcher.matches()) {
-            return duplicateMatcher.group(1);
-        }
-
-        return null;
-    }
-
-    private President findPresidentByName(String name) {
-        if (name == null || campaign == null || campaign.getAllPresidents() == null) {
-            return null;
-        }
-
-        for (President president : campaign.getAllPresidents()) {
-            if (president != null && name.equalsIgnoreCase(president.getName())) {
-                return president;
+        JButton sell = makeDashboardButton("Quicksell duplicates (" + offerCount + ")");
+        sell.setToolTipText("Choose which copies to sell. Leave this screen to keep them for Sets.");
+        sell.addActionListener(e -> {
+            if (campaign != owner || owner.getPackRevealId() != revealId) return;
+            List<CampaignMode.QuicksellOffer> current = owner.getPendingQuicksellOffers();
+            if (current.isEmpty()) {
+                sell.setEnabled(false);
+                return;
             }
-        }
-        return null;
+            double scale = cardSize / 275.0;
+            Font font = GameFonts.font(Font.PLAIN, Math.max(12, (int) Math.round(19 * scale)));
+            JPanel choices = new JPanel(new GridLayout(0, 1, 0, 4));
+            choices.setOpaque(false);
+            List<JCheckBox> checks = new ArrayList<JCheckBox>();
+            for (CampaignMode.QuicksellOffer offer : current) {
+                String name = offer.getPresident().getName();
+                JCheckBox check = new JCheckBox();
+                MatchedWalnutArt.styleCheckBox(check, scale);
+                check.setFont(font);
+                check.setSelected(true);
+                check.setText("<html>" + escapeHtml(name) + " &nbsp;·&nbsp; "
+                        + PoliticalCapitalDisplay.html(offer.getValuePC(), check.getFont().getSize()) + "</html>");
+                check.getAccessibleContext().setAccessibleName(name + " · " + CampaignMode.formatPC(offer.getValuePC()));
+                checks.add(check);
+                choices.add(check);
+            }
+            JLabel proceeds = new JLabel();
+            JLabel totalCaption = new JLabel("Selected value: ");
+            totalCaption.setLabelFor(proceeds);
+            JPanel totalRow = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
+            totalRow.setOpaque(false);
+            totalCaption.setFont(font);
+            proceeds.setFont(font.deriveFont(Font.BOLD));
+            totalRow.add(totalCaption);
+            totalRow.add(proceeds);
+            Runnable updateTotal = () -> {
+                long total = 0;
+                for (int i = 0; i < checks.size(); i++) {
+                    if (checks.get(i).isSelected()) {
+                        total += current.get(i).getValuePC();
+                    }
+                }
+                PoliticalCapitalDisplay.setAmount(proceeds, total);
+            };
+            for (JCheckBox check : checks) {
+                check.addItemListener(item -> updateTotal.run());
+            }
+            updateTotal.run();
+            JPanel prompt = new JPanel(new BorderLayout(0, 8));
+            prompt.setOpaque(false);
+            JPanel listBody = new JPanel(new BorderLayout());
+            listBody.setOpaque(false);
+            listBody.add(choices, BorderLayout.NORTH);
+            JScrollPane list = new JScrollPane(listBody);
+            list.setBorder(BorderFactory.createEmptyBorder());
+            list.setOpaque(false);
+            list.getViewport().setOpaque(false);
+            list.getVerticalScrollBar().setUnitIncrement(font.getSize() + 4);
+            prompt.add(list, BorderLayout.CENTER);
+            prompt.add(totalRow, BorderLayout.SOUTH);
+            if (CustomDialog.showContentDialog(frame, "Keep unchecked copies for Sets.",
+                    "Quicksell duplicates", prompt, new String[] { "Quicksell selected", "Cancel" }, 1) != 0) {
+                return;
+            }
+            List<Integer> ids = new ArrayList<Integer>();
+            for (int i = 0; i < checks.size(); i++) {
+                if (checks.get(i).isSelected()) {
+                    ids.add(current.get(i).getId());
+                }
+            }
+            if (ids.isEmpty()) {
+                return;
+            }
+            OperationResult result = captureBooleanOutput(() -> owner.quicksellPendingDuplicates(revealId, ids));
+            if (!result.success) {
+                showShortDialog("Quicksell unavailable", result.output.trim().isEmpty()
+                        ? "These offers are no longer available." : result.output.trim(), true);
+            }
+            refreshDashboard();
+            int remaining = owner.getPendingQuicksellCount();
+            sell.setText(remaining == 0 ? "Quicksell complete" : "Quicksell duplicates (" + remaining + ")");
+            sell.setEnabled(remaining > 0);
+        });
+        return sell;
     }
 
     private void showCollection() {
@@ -4170,7 +2300,7 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void displayActiveDeckCards() {
-        cancelCollectionLoadWorker();
+        selectCampaignSection(CampaignSection.COLLECTION);
         showingActiveDeckCards = true;
         showingCollectionCards = false;
         activeDeckEditMode = false;
@@ -4178,7 +2308,8 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void displayActiveDeckEditorCards() {
-        cancelCollectionLoadWorker();
+        deckEditor = null;
+        selectCampaignSection(CampaignSection.COLLECTION);
         showingActiveDeckCards = true;
         showingCollectionCards = false;
         activeDeckEditMode = true;
@@ -4187,9 +2318,21 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void displayCollectionCards() {
+        deckEditor = null;
+        selectCampaignSection(CampaignSection.COLLECTION);
         showingActiveDeckCards = false;
         showingCollectionCards = true;
         refreshCollectionCards();
+    }
+
+    private void displayDuplicateInventory() {
+        collectionFirstIndex = 0;
+        collectionSheetOpen = false;
+        collectionScopeMode = COLLECTION_SCOPE_ALL;
+        collectionNameSearch = "";
+        collectionOwnershipFilter = COLLECTION_OWNERSHIP_DUPLICATES;
+        collectionStatSortMode = COLLECTION_STAT_SORT_NONE;
+        displayCollectionCards();
     }
 
     private void refreshCollectionCards() {
@@ -4201,7 +2344,6 @@ public class RunCampaignMode implements Runnable {
 
         displayPanel.removeAll();
         displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
 
         if (campaign == null || campaign.getPlayer() == null) {
             displayTitleLabel.setText("Collection");
@@ -4210,256 +2352,232 @@ public class RunCampaignMode implements Runnable {
             return;
         }
 
+        showRosterHeader("Collection");
         CampaignPlayer player = campaign.getPlayer();
         if (COLLECTION_SCOPE_PROGRESS.equals(collectionScopeMode)) {
             displayCollectionProgressDashboard(player);
             return;
         }
 
-        CollectionScope scope = getSelectedCollectionScope();
-        List<CollectionCardItem> collectionCards = buildFilteredCollectionCards(player, scope);
-
-        int totalInScope = getCollectionScopeTotal(scope);
-        int ownedInScope = getCollectionScopeOwnedCount(player, scope);
-        int missingInScope = Math.max(0, totalInScope - ownedInScope);
-        String titleText = buildCollectionTitleText(scope, ownedInScope, totalInScope);
-        displayTitleLabel.setText(titleText);
-
-        int imageWidth = getCollectionCardImageWidth();
-        int imageHeight = getCardImageHeight(imageWidth);
-        int columns = getCollectionColumnCount(imageWidth);
-        long requestId = ++collectionLoadRequestId;
-
-        final int totalCardsToLoad = collectionCards.size();
-        final JLabel loadingLabel = makeCenteredDisplayMessage(
-                buildLoadingImagesMessage("Loading collection images", 0, totalCardsToLoad)
-        );
-        displayPanel.add(loadingLabel, BorderLayout.CENTER);
+        List<CollectionAlbumView.Card> cards = new ArrayList<>();
+        for (CollectionCardItem item : buildFilteredCollectionCards(player, getSelectedCollectionScope())) {
+            President card = item.getPresident();
+            boolean owned = item.isOwned();
+            cards.add(new CollectionAlbumView.Card(card, owned, owned && player.isCardFavorite(card),
+                    owned ? player.getDuplicateCount(card) : 0));
+        }
+        displayTitleLabel.setText("Collection");
+        CollectionAlbumView album = new CollectionAlbumView(albumArt, cards, new AlbumControls(),
+                collectionSheetOpen, collectionFirstIndex);
+        displayPanel.add(album, BorderLayout.CENTER);
         updateDisplayPanel();
+    }
 
-        if (collectionCards.isEmpty()) {
-            displayLoadedCollectionCards(
-                    new ArrayList<CardIconData>(), columns, ownedInScope, totalInScope, missingInScope, scope
-            );
-            return;
+    private final class AlbumControls implements CollectionAlbumView.Controls {
+        @Override public String value(String key) {
+            switch (key) {
+                case "View": return collectionScopeMode;
+                case "Ownership": return collectionOwnershipFilter;
+                case "Sort": return collectionSortMode;
+                case "Stat Sort": return isCollectionStatSortAvailable() ? collectionStatSortMode : "";
+                case "Era scope": return getCollectionEraFilterLabel();
+                case "Tag scope": return collectionTagFilter;
+                case "Era": return collectionFullEraFilter;
+                case "Tag": return collectionFullTagFilter;
+                case "Party": return collectionFullPartyFilter;
+                case "State": return collectionFullStateFilter;
+                case "Region": return collectionFullRegionFilter;
+                case "Ideology": return collectionFullIdeologyFilter;
+                case "Search": return collectionNameSearch;
+                default: return "";
+            }
         }
 
-        collectionLoadWorker = new SwingWorker<List<CardIconData>, Integer>() {
-            @Override
-            protected List<CardIconData> doInBackground() {
-                List<CardIconData> loadedCards = new ArrayList<CardIconData>();
-                int loadedCount = 0;
-                for (CollectionCardItem cardItem : collectionCards) {
-                    if (isCancelled()) {
-                        return loadedCards;
+        @Override public String[] options(String key) {
+            switch (key) {
+                case "View": return new String[]{COLLECTION_SCOPE_PROGRESS, COLLECTION_SCOPE_ALL,
+                        COLLECTION_SCOPE_ERA, COLLECTION_SCOPE_TAG, COLLECTION_SCOPE_FILTERS};
+                case "Ownership": return new String[]{COLLECTION_OWNERSHIP_OWNED, COLLECTION_OWNERSHIP_FAVORITES,
+                        COLLECTION_OWNERSHIP_DUPLICATES, COLLECTION_OWNERSHIP_MISSING, COLLECTION_OWNERSHIP_ALL};
+                case "Sort": return new String[]{COLLECTION_SORT_RATING, COLLECTION_SORT_ALPHABETICAL};
+                case "Stat Sort": return isCollectionStatSortAvailable() ? getCollectionStatSortLabels() : new String[0];
+                case "Era scope": return getCollectionEraFilterLabels();
+                case "Tag scope": return getCollectionTagFilterLabels();
+                case "Era": return getFullFilterEraLabels();
+                case "Tag": return getFullFilterTagLabels();
+                case "Party": return getCandidateFieldFilterLabels(COLLECTION_PARTY_ALL, "party");
+                case "State": return getCandidateFieldFilterLabels(COLLECTION_STATE_ALL, "state");
+                case "Region": return getCandidateFieldFilterLabels(COLLECTION_REGION_ALL, "region");
+                case "Ideology": return getCandidateFieldFilterLabels(COLLECTION_IDEOLOGY_ALL, "ideology");
+                default: return new String[0];
+            }
+        }
+
+        @Override public void change(String key, String value) {
+            if (!"Sheet".equals(key)) collectionFirstIndex = 0;
+            switch (key) {
+                case "View":
+                    collectionScopeMode = value;
+                    collectionSheetOpen = COLLECTION_SCOPE_FILTERS.equals(value);
+                    break;
+                case "Era scope":
+                    collectionScopeMode = COLLECTION_SCOPE_ERA;
+                    collectionEraFilterId = getCollectionEraIdForLabel(value);
+                    collectionSheetOpen = false;
+                    break;
+                case "Tag scope":
+                    collectionScopeMode = COLLECTION_SCOPE_TAG;
+                    collectionTagFilter = value;
+                    collectionSheetOpen = false;
+                    break;
+                case "Ownership": collectionOwnershipFilter = value; break;
+                case "Sort":
+                    collectionSortMode = value;
+                    collectionStatSortMode = COLLECTION_STAT_SORT_NONE;
+                    break;
+                case "Stat Sort": collectionStatSortMode = value; break;
+                case "Era": collectionFullEraFilter = value; break;
+                case "Tag": collectionFullTagFilter = value; break;
+                case "Party": collectionFullPartyFilter = value; break;
+                case "State": collectionFullStateFilter = value; break;
+                case "Region": collectionFullRegionFilter = value; break;
+                case "Ideology": collectionFullIdeologyFilter = value; break;
+                case "Search": collectionNameSearch = value.trim(); break;
+                case "Clear Filters": resetFullCollectionFilters(); break;
+                case "Sheet":
+                    collectionSheetOpen = "open".equals(value);
+                    if (collectionSheetOpen) collectionScopeMode = COLLECTION_SCOPE_FILTERS;
+                    break;
+                default: return;
+            }
+            refreshCollectionCards();
+            if ("Sheet".equals(key) && displayPanel.getComponentCount() > 0
+                    && displayPanel.getComponent(0) instanceof CollectionAlbumView) {
+                CollectionAlbumView album = (CollectionAlbumView) displayPanel.getComponent(0);
+                SwingUtilities.invokeLater(collectionSheetOpen ? album::focusSheet : album::focusFiltersButton);
+            }
+        }
+
+        @Override public void page(int firstIndex, boolean sheetOpen) {
+            collectionFirstIndex = firstIndex;
+            collectionSheetOpen = sheetOpen;
+        }
+
+        @Override public void detail(President card, boolean owned) {
+            displayCollectionCardZoom(card, owned);
+        }
+
+        @Override public void load(CollectionAlbumView album, List<CollectionAlbumView.Card> visible,
+                int maxWidth, int height) {
+            if (album.getParent() != displayPanel) return;
+            cancelCollectionLoadWorker();
+            if (visible.isEmpty()) return;
+            final java.awt.image.BufferedImage tones = albumArt.image("Album/Missing tones.png");
+            final List<CollectionAlbumView.Card> upcoming = album.nextPageCards();
+            collectionLoadWorker = new SwingWorker<Void, Void>() {
+                private ImageIcon loadFace(CollectionAlbumView.Card item) {
+                    return imageCache.getAlbumFace(item.president.getImageURL(), maxWidth, height,
+                            item.owned ? null : tones);
+                }
+
+                @Override protected Void doInBackground() {
+                    List<ImageIcon> icons = new ArrayList<>(visible.size());
+                    for (CollectionAlbumView.Card item : visible) {
+                        if (isCancelled()) return null;
+                        icons.add(loadFace(item));
                     }
-
-                    President president = cardItem.getPresident();
-                    ImageIcon icon = cardItem.isOwned()
-                            ? loadScaledIcon(president.getImageURL(), imageWidth, imageHeight)
-                            : loadMissingScaledIcon(president.getImageURL(), imageWidth, imageHeight);
-                    loadedCards.add(new CardIconData(president, imageWidth, icon, cardItem.isOwned()));
-                    loadedCount++;
-                    publish(loadedCount);
-                }
-                return loadedCards;
-            }
-
-            @Override
-            protected void process(List<Integer> chunks) {
-                if (chunks == null || chunks.isEmpty() || isCancelled()
-                        || requestId != collectionLoadRequestId || !showingCollectionCards) {
-                    return;
-                }
-                int loadedCount = chunks.get(chunks.size() - 1);
-                setCenteredDisplayMessage(
-                        loadingLabel,
-                        buildLoadingImagesMessage("Loading collection images", loadedCount, totalCardsToLoad)
-                );
-            }
-
-            @Override
-            protected void done() {
-                if (isCancelled() || requestId != collectionLoadRequestId || !showingCollectionCards) {
-                    return;
+                    SwingUtilities.invokeLater(() -> {
+                        if (collectionLoadWorker == this && album.getParent() == displayPanel) {
+                            album.setFaces(visible, icons);
+                        }
+                    });
+                    // Warm only the following spread; navigation cancels outstanding work.
+                    for (CollectionAlbumView.Card item : upcoming) {
+                        if (isCancelled()) break;
+                        loadFace(item);
+                    }
+                    return null;
                 }
 
-                try {
-                    displayLoadedCollectionCards(get(), columns, ownedInScope, totalInScope, missingInScope, scope);
-                } catch (Exception e) {
-                    displayPanel.removeAll();
-                    displayPanel.setLayout(new BorderLayout());
-                    displayPanel.add(makeCenteredDisplayMessage(
-                            "Could not load collection images. Try reopening the collection."
-                    ), BorderLayout.CENTER);
-                    updateDisplayPanel();
+                @Override protected void done() {
+                    if (collectionLoadWorker != this || album.getParent() != displayPanel) return;
+                    collectionLoadWorker = null;
+                    try {
+                        get();
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    } catch (java.util.concurrent.ExecutionException ex) {
+                        System.err.println("Could not load collection page: " + ex.getCause());
+                    }
                 }
-            }
-        };
-        collectionLoadWorker.execute();
+            };
+            collectionLoadWorker.execute();
+        }
+    }
+
+    private void browseAllCollectionCards() {
+        playButtonSound();
+        resetFullCollectionFilters();
+        collectionOwnershipFilter = COLLECTION_OWNERSHIP_OWNED;
+        collectionStatSortMode = COLLECTION_STAT_SORT_NONE;
+        collectionScopeMode = COLLECTION_SCOPE_ALL;
+        collectionFirstIndex = 0;
+        collectionSheetOpen = false;
+        displayCollectionCards();
     }
 
     private void displayCollectionProgressDashboard(CampaignPlayer player) {
-        if (displayPanel == null) {
-            return;
-        }
-
         displayTitleLabel.setText("Collection Progress Dashboard");
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(10, 10));
-        wrapper.setOpaque(false);
-        wrapper.add(buildRosterTabPanel("Collection"), BorderLayout.NORTH);
-
-        JPanel body = new JPanel(new BorderLayout(10, 10));
-        body.setOpaque(false);
-        body.setBorder(new EmptyBorder(4, 12, 12, 12));
-        body.add(buildCollectionProgressTopPanel(), BorderLayout.NORTH);
-
         List<CollectionProgressRow> rows = buildCollectionProgressRows(player);
         sortCollectionProgressRows(rows);
-
-        if (rows.isEmpty()) {
-            body.add(makeCenteredDisplayMessage("No era or tag progress rows available yet."), BorderLayout.CENTER);
-        } else {
-            body.add(buildCollectionProgressRowsPanel(rows), BorderLayout.CENTER);
-        }
-
-        wrapper.add(body, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        AlbumControls controls = new AlbumControls();
+        CollectionAlbumIndex index = new CollectionAlbumIndex(indexArt, rows, collectionProgressTypeFilter,
+                collectionProgressSortMode, value -> controls.change("View", value),
+                value -> { collectionProgressTypeFilter = value; refreshCollectionCards(); },
+                value -> { collectionProgressSortMode = value; refreshCollectionCards(); },
+                this::openCollectionProgressRow, this::browseAllCollectionCards);
+        displayPanel.add(index, BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private JPanel buildCollectionProgressTopPanel() {
-        JPanel topPanel = new JPanel(new BorderLayout(8, 8));
-        topPanel.setOpaque(false);
 
-        JLabel guidance = new JLabel(
-                "<html><center><b>Collection Progress</b><br>"
-                        + "Track era and tag tournament readiness. Tags shown here have "
-                        + TAG_TOURNAMENT_REQUIRED_CARDS + "+ total cards, matching the future tag-tournament rule."
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        guidance.setFont(new Font("Dialog", Font.PLAIN, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        guidance.setForeground(new Color(70, 70, 70));
-        topPanel.add(guidance, BorderLayout.NORTH);
-
-        JPanel controls = new JPanel(new FlowLayout(FlowLayout.CENTER, 14, 4));
-        controls.setOpaque(false);
-
-        JLabel viewLabel = new JLabel("View:");
-        viewLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        controls.add(viewLabel);
-
-        JComboBox<String> scopeCombo = new JComboBox<String>(new String[] {
-                COLLECTION_SCOPE_PROGRESS,
-                COLLECTION_SCOPE_ALL,
-                COLLECTION_SCOPE_ERA,
-                COLLECTION_SCOPE_TAG,
-                COLLECTION_SCOPE_FILTERS
-        });
-        scopeCombo.setSelectedItem(collectionScopeMode);
-        scopeCombo.setFont(new Font("Dialog", Font.PLAIN, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        scopeCombo.addActionListener(e -> {
-            collectionScopeMode = (String) scopeCombo.getSelectedItem();
-            displayCollectionCards();
-        });
-        controls.add(scopeCombo);
-
-        JLabel showLabel = new JLabel("Show:");
-        showLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        controls.add(showLabel);
-
-        JComboBox<String> typeCombo = new JComboBox<String>(new String[] {
-                PROGRESS_TYPE_BOTH,
-                PROGRESS_TYPE_ERAS,
-                PROGRESS_TYPE_TAGS
-        });
-        typeCombo.setSelectedItem(collectionProgressTypeFilter);
-        typeCombo.setFont(new Font("Dialog", Font.PLAIN, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        typeCombo.addActionListener(e -> {
-            collectionProgressTypeFilter = (String) typeCombo.getSelectedItem();
-            displayCollectionCards();
-        });
-        controls.add(typeCombo);
-
-        JLabel sortLabel = new JLabel("Sort:");
-        sortLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        controls.add(sortLabel);
-
-        JComboBox<String> sortCombo = new JComboBox<String>(new String[] {
-                PROGRESS_SORT_ELIGIBLE_CLOSE,
-                PROGRESS_SORT_CLOSEST_LOCKED,
-                PROGRESS_SORT_PERCENT_OWNED,
-                PROGRESS_SORT_OWNED_COUNT,
-                PROGRESS_SORT_DECK_STRENGTH,
-                PROGRESS_SORT_ALPHABETICAL,
-                PROGRESS_SORT_CHRONOLOGICAL
-        });
-        sortCombo.setSelectedItem(collectionProgressSortMode);
-        sortCombo.setFont(new Font("Dialog", Font.PLAIN, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        sortCombo.addActionListener(e -> {
-            collectionProgressSortMode = (String) sortCombo.getSelectedItem();
-            displayCollectionCards();
-        });
-        controls.add(sortCombo);
-
-        topPanel.add(controls, BorderLayout.SOUTH);
-        return topPanel;
-    }
 
     private List<CollectionProgressRow> buildCollectionProgressRows(CampaignPlayer player) {
-        ArrayList<CollectionProgressRow> rows = new ArrayList<CollectionProgressRow>();
+        List<CollectionProgressRow> rows = new ArrayList<>();
         if (campaign == null || player == null) {
             return rows;
         }
 
+        Set<String> ownedNames = getOwnedPresidentNames(player);
+        List<CampaignTournament> eras = campaign.getEraTournaments();
         if (shouldShowEraProgressRows()) {
-            for (CampaignTournament tournament : campaign.getEraTournaments()) {
-                if (tournament == null) {
-                    continue;
+            for (CampaignTournament tournament : eras) {
+                if (tournament != null) {
+                    rows.add(buildProgressRow(COLLECTION_SCOPE_ERA, tournament.getScopeName(),
+                            tournament.getId(), tournament.getRequiredCards(),
+                            campaign.getPresidentsForTournament(tournament), ownedNames));
                 }
-                List<President> candidates = campaign.getPresidentsForTournament(tournament);
-                int owned = getOwnedCountForCandidates(player, candidates);
-                int required = tournament.getRequiredCards();
-                double strength = owned >= required
-                        ? calculateScopedDeckStrength(player, candidates, required)
-                        : 0.0;
-                rows.add(new CollectionProgressRow(
-                        COLLECTION_SCOPE_ERA,
-                        tournament.getScopeName(),
-                        tournament.getId(),
-                        owned,
-                        candidates.size(),
-                        required,
-                        strength
-                ));
             }
         }
 
         if (shouldShowTagProgressRows()) {
-            for (String tag : getProgressDashboardTags()) {
-                List<President> candidates = getCandidatesForTag(tag);
-                int owned = getOwnedCountForCandidates(player, candidates);
-                double strength = owned >= TAG_TOURNAMENT_REQUIRED_CARDS
-                        ? calculateScopedDeckStrength(player, candidates, TAG_TOURNAMENT_REQUIRED_CARDS)
-                        : 0.0;
-                rows.add(new CollectionProgressRow(
-                        COLLECTION_SCOPE_TAG,
-                        tag,
-                        tag,
-                        owned,
-                        candidates.size(),
-                        TAG_TOURNAMENT_REQUIRED_CARDS,
-                        strength
-                ));
+            for (Map.Entry<String, List<President>> group : collectionTagGroups(eras).entrySet()) {
+                if (group.getValue().size() >= TAG_TOURNAMENT_REQUIRED_CARDS) {
+                    String tag = group.getKey();
+                    rows.add(buildProgressRow(COLLECTION_SCOPE_TAG, tag, tag,
+                            TAG_TOURNAMENT_REQUIRED_CARDS, group.getValue(), ownedNames));
+                }
             }
         }
-
         return rows;
+    }
+
+    private CollectionProgressRow buildProgressRow(String scopeType, String displayName,
+            String scopeKey, int required, List<President> candidates, Set<String> ownedNames) {
+        List<President> owned = ownedCandidates(candidates, ownedNames);
+        double strength = strongestOwnedDeckStrength(owned, required);
+        return new CollectionProgressRow(scopeType, displayName, scopeKey,
+                owned.size(), candidates.size(), required, strength);
     }
 
     private boolean shouldShowEraProgressRows() {
@@ -4472,110 +2590,14 @@ public class RunCampaignMode implements Runnable {
                 || PROGRESS_TYPE_TAGS.equals(collectionProgressTypeFilter);
     }
 
-    private JPanel buildCollectionProgressRowsPanel(List<CollectionProgressRow> rows) {
-        JPanel outer = new JPanel(new BorderLayout(0, 8));
-        outer.setOpaque(false);
-
-        JLabel summary = new JLabel(buildCollectionProgressSummaryText(rows), SwingConstants.CENTER);
-        summary.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        summary.setForeground(new Color(20, 35, 65));
-        outer.add(summary, BorderLayout.NORTH);
-
-        JPanel table = new JPanel(new GridLayout(0, 1, 0, 4));
-        table.setOpaque(false);
-        table.add(buildCollectionProgressHeaderRow());
-
-        for (CollectionProgressRow row : rows) {
-            table.add(buildCollectionProgressDataRow(row));
-        }
-
-        outer.add(table, BorderLayout.NORTH);
-        return outer;
-    }
-
-    private String buildCollectionProgressSummaryText(List<CollectionProgressRow> rows) {
-        int eligible = 0;
-        int close = 0;
-        for (CollectionProgressRow row : rows) {
-            if (row.isEligible()) {
-                eligible++;
-            } else if (row.getNeeded() <= 3) {
-                close++;
-            }
-        }
-        return "Eligible: " + eligible + " | Within 3 cards: " + close + " | Total scopes: " + rows.size();
-    }
-
-    private JPanel buildCollectionProgressHeaderRow() {
-        JPanel row = buildCollectionProgressRowShell(new Color(235, 225, 205));
-        row.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(180, 160, 120), 1),
-                new EmptyBorder(5, 7, 5, 7)
-        ));
-        addProgressCell(row, "Type", true);
-        addProgressCell(row, "Era / Tag", true);
-        addProgressCell(row, "Owned", true);
-        addProgressCell(row, "Total", true);
-        addProgressCell(row, "Entry", true);
-        addProgressCell(row, "Status", true);
-        addProgressCell(row, "Strength", true);
-        addProgressCell(row, "Open", true);
-        return row;
-    }
-
-    private JPanel buildCollectionProgressDataRow(CollectionProgressRow progressRow) {
-        Color bg = progressRow.isEligible()
-                ? new Color(232, 246, 226)
-                : progressRow.getNeeded() <= 3
-                        ? new Color(255, 246, 218)
-                        : new Color(255, 253, 245);
-        JPanel row = buildCollectionProgressRowShell(bg);
-        row.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(215, 200, 165), 1),
-                new EmptyBorder(5, 7, 5, 7)
-        ));
-
-        addProgressCell(row, progressRow.getTypeLabel(), false);
-        addProgressCell(row, progressRow.getDisplayName(), false);
-        addProgressCell(row, String.valueOf(progressRow.getOwned()), false);
-        addProgressCell(row, String.valueOf(progressRow.getTotal()), false);
-        addProgressCell(row, String.valueOf(progressRow.getRequired()), false);
-        addProgressCell(row, progressRow.getStatusText(), false);
-        addProgressCell(row, progressRow.getStrengthText(), false);
-
-        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
-        buttonPanel.setOpaque(false);
-        JButton openButton = makeDashboardButton("View");
-        openButton.setFont(new Font("Dialog", Font.BOLD, Math.max(11, (int) (12 * (cardSize / 275.0)))));
-        openButton.addActionListener(e -> openCollectionProgressRow(progressRow));
-        buttonPanel.add(openButton);
-        row.add(buttonPanel);
-        return row;
-    }
-
-    private JPanel buildCollectionProgressRowShell(Color backgroundColor) {
-        JPanel row = new JPanel(new GridLayout(1, 8, 6, 0));
-        row.setBackground(backgroundColor);
-        row.setOpaque(true);
-        return row;
-    }
-
-    private void addProgressCell(JPanel row, String text, boolean header) {
-        JLabel label = new JLabel(text == null ? "" : text, SwingConstants.CENTER);
-        label.setFont(new Font(
-                "Dialog",
-                header ? Font.BOLD : Font.PLAIN,
-                Math.max(12, (int) (14 * (cardSize / 275.0)))
-        ));
-        label.setForeground(header ? new Color(20, 35, 65) : new Color(55, 55, 55));
-        row.add(label);
-    }
-
     private void openCollectionProgressRow(CollectionProgressRow progressRow) {
         if (progressRow == null) {
             return;
         }
 
+        collectionFirstIndex = 0;
+        collectionSheetOpen = false;
+        collectionNameSearch = "";
         collectionOwnershipFilter = COLLECTION_OWNERSHIP_OWNED;
         if (COLLECTION_SCOPE_ERA.equals(progressRow.getScopeType())) {
             collectionScopeMode = COLLECTION_SCOPE_ERA;
@@ -4587,71 +2609,23 @@ public class RunCampaignMode implements Runnable {
         displayCollectionCards();
     }
 
-    private List<String> getProgressDashboardTags() {
-        ArrayList<String> tags = new ArrayList<String>();
-        if (campaign == null) {
-            return tags;
-        }
-
-        for (String tag : CardData.getAllTags()) {
-            if (tag == null || tag.trim().isEmpty() || isEraTag(tag)) {
-                continue;
-            }
-            if (getCandidateCountForTag(tag) >= TAG_TOURNAMENT_REQUIRED_CARDS) {
-                tags.add(tag);
-            }
-        }
-        Collections.sort(tags);
-        return tags;
-    }
-
-    private List<President> getCandidatesForTag(String tag) {
-        ArrayList<President> candidates = new ArrayList<President>();
-        if (campaign == null || tag == null || tag.trim().isEmpty()) {
-            return candidates;
-        }
-        for (President president : campaign.getAllPresidents()) {
-            if (president != null && president.hasTag(tag)) {
-                candidates.add(president);
-            }
-        }
-        Collections.sort(candidates, presidentAverageComparator());
-        return candidates;
-    }
-
-    private int getOwnedCountForCandidates(CampaignPlayer player, List<President> candidates) {
-        if (player == null || candidates == null || candidates.isEmpty()) {
-            return 0;
-        }
-        Set<String> ownedNames = getOwnedPresidentNames(player);
-        int owned = 0;
+    private List<President> ownedCandidates(List<President> candidates, Set<String> ownedNames) {
+        List<President> owned = new ArrayList<>();
         for (President president : candidates) {
             if (president != null && ownedNames.contains(president.getName())) {
-                owned++;
+                owned.add(president);
             }
         }
         return owned;
     }
 
-    private double calculateScopedDeckStrength(
-            CampaignPlayer player, List<President> candidates, int requiredCards
-    ) {
-        if (player == null || candidates == null || requiredCards <= 0) {
+    // The input is a fresh selection, so ranking it cannot reorder the player's collection.
+    private double strongestOwnedDeckStrength(List<President> owned, int required) {
+        if (required <= 0 || owned.size() < required) {
             return 0.0;
         }
-
-        Set<String> ownedNames = getOwnedPresidentNames(player);
-        ArrayList<President> ownedCandidates = new ArrayList<President>();
-        for (President president : candidates) {
-            if (president != null && ownedNames.contains(president.getName())) {
-                ownedCandidates.add(president);
-            }
-        }
-        Collections.sort(ownedCandidates, presidentAverageComparator());
-        if (ownedCandidates.size() < requiredCards) {
-            return 0.0;
-        }
-        return calculateDeckStrength(new ArrayList<President>(ownedCandidates.subList(0, requiredCards)));
+        owned.sort(PRESIDENT_RATING_ORDER);
+        return calculateSortedDeckStrength(owned.subList(0, required));
     }
 
     private void sortCollectionProgressRows(List<CollectionProgressRow> rows) {
@@ -4790,9 +2764,20 @@ public class RunCampaignMode implements Runnable {
             if (president == null) {
                 continue;
             }
+            if (isCollectionNameSearchActive() && !matchesCollectionNameSearch(president)) {
+                continue;
+            }
 
             boolean owned = ownedNames.contains(president.getName());
             if (COLLECTION_OWNERSHIP_OWNED.equals(collectionOwnershipFilter) && !owned) {
+                continue;
+            }
+            if (COLLECTION_OWNERSHIP_DUPLICATES.equals(collectionOwnershipFilter)
+                    && (!owned || player.getDuplicateCount(president) == 0)) {
+                continue;
+            }
+            if (COLLECTION_OWNERSHIP_FAVORITES.equals(collectionOwnershipFilter)
+                    && (!owned || !player.isCardFavorite(president))) {
                 continue;
             }
             if (COLLECTION_OWNERSHIP_MISSING.equals(collectionOwnershipFilter) && owned) {
@@ -4801,48 +2786,308 @@ public class RunCampaignMode implements Runnable {
             filteredCards.add(new CollectionCardItem(president, owned));
         }
 
-        Collections.sort(filteredCards, collectionCardItemAverageComparator());
+        Collections.sort(filteredCards, collectionCardItemComparator(player));
         return filteredCards;
     }
 
-    private Comparator<CollectionCardItem> collectionCardItemAverageComparator() {
+    private Comparator<CollectionCardItem> collectionCardItemComparator(CampaignPlayer player) {
+        final boolean statSortActive = isCollectionStatSortActive();
+        final Map<String, CampaignCardRecord> recordLookup = statSortActive
+                ? buildCollectionCardRecordLookup(player) : Collections.emptyMap();
+
         return new Comparator<CollectionCardItem>() {
             @Override
             public int compare(CollectionCardItem c1, CollectionCardItem c2) {
                 President p1 = c1 == null ? null : c1.getPresident();
                 President p2 = c2 == null ? null : c2.getPresident();
-                return presidentAverageComparator().compare(p1, p2);
+
+                if (statSortActive) {
+                    CampaignCardRecord r1 = getCollectionCardRecord(recordLookup, p1);
+                    CampaignCardRecord r2 = getCollectionCardRecord(recordLookup, p2);
+                    int statCompare = compareCollectionCardStats(r1, r2);
+                    if (statCompare != 0) {
+                        return statCompare;
+                    }
+                }
+
+                return compareCollectionCardsByBaseSort(c1, c2, p1, p2, player);
             }
         };
     }
 
-    private Comparator<President> presidentAverageComparator() {
-        return new Comparator<President>() {
-            @Override
-            public int compare(President p1, President p2) {
-                if (p1 == null && p2 == null) {
-                    return 0;
-                }
-                if (p1 == null) {
-                    return 1;
-                }
-                if (p2 == null) {
-                    return -1;
-                }
+    private int compareCollectionCardsByBaseSort(
+            CollectionCardItem c1, CollectionCardItem c2,
+            President p1, President p2, CampaignPlayer player
+    ) {
+        if (COLLECTION_SORT_ALPHABETICAL.equals(collectionSortMode)) {
+            String name1 = p1 == null || p1.getName() == null ? "" : p1.getName();
+            String name2 = p2 == null || p2.getName() == null ? "" : p2.getName();
+            return name1.compareToIgnoreCase(name2);
+        }
 
-                int averageCompare = Double.compare(p2.getAv(), p1.getAv());
+        boolean favorite1 = c1 != null && c1.isOwned()
+                && player != null && player.isCardFavorite(p1);
+        boolean favorite2 = c2 != null && c2.isOwned()
+                && player != null && player.isCardFavorite(p2);
+        if (favorite1 != favorite2) {
+            return favorite1 ? -1 : 1;
+        }
+
+        return PRESIDENT_RATING_ORDER.compare(p1, p2);
+    }
+
+    private Map<String, CampaignCardRecord> buildCollectionCardRecordLookup(CampaignPlayer player) {
+        HashMap<String, CampaignCardRecord> lookup = new HashMap<String, CampaignCardRecord>();
+        if (player == null) {
+            return lookup;
+        }
+
+        for (CampaignCardRecord record : player.getCardRecords()) {
+            if (record != null && record.getCardName() != null) {
+                lookup.put(collectionCardRecordKey(record.getCardName()), record);
+            }
+        }
+        return lookup;
+    }
+
+    private CampaignCardRecord getCollectionCardRecord(
+            Map<String, CampaignCardRecord> lookup, President president
+    ) {
+        if (lookup == null || president == null || president.getName() == null) {
+            return null;
+        }
+        return lookup.get(collectionCardRecordKey(president.getName()));
+    }
+
+    private String collectionCardRecordKey(String cardName) {
+        if (cardName == null) {
+            return "";
+        }
+        return cardName.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private boolean isCollectionStatSortAvailable() {
+        if (!COLLECTION_OWNERSHIP_OWNED.equals(collectionOwnershipFilter)
+                && !COLLECTION_OWNERSHIP_DUPLICATES.equals(collectionOwnershipFilter)) {
+            return false;
+        }
+        return COLLECTION_SCOPE_ALL.equals(collectionScopeMode)
+                || COLLECTION_SCOPE_FILTERS.equals(collectionScopeMode);
+    }
+
+    private boolean isCollectionStatSortActive() {
+        return isCollectionStatSortAvailable()
+                && !COLLECTION_STAT_SORT_NONE.equals(collectionStatSortMode);
+    }
+
+    private int compareCollectionCardStats(CampaignCardRecord r1, CampaignCardRecord r2) {
+        if (COLLECTION_STAT_SORT_GAMES_USED.equals(collectionStatSortMode)) {
+            return compareIntsDescending(getGamesUsed(r1), getGamesUsed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_TIMES_PLAYED.equals(collectionStatSortMode)) {
+            return compareIntsDescending(getTimesPlayed(r1), getTimesPlayed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_TIMES_WON.equals(collectionStatSortMode)) {
+            int winCompare = compareIntsDescending(getTimesWon(r1), getTimesWon(r2));
+            if (winCompare != 0) {
+                return winCompare;
+            }
+            return compareIntsDescending(getTimesPlayed(r1), getTimesPlayed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_WIN_PERCENTAGE.equals(collectionStatSortMode)) {
+            boolean eligible1 = getTimesPlayed(r1) >= COLLECTION_WIN_PERCENTAGE_MINIMUM_PLAYS;
+            boolean eligible2 = getTimesPlayed(r2) >= COLLECTION_WIN_PERCENTAGE_MINIMUM_PLAYS;
+            if (eligible1 != eligible2) {
+                return eligible1 ? -1 : 1;
+            }
+            if (eligible1) {
+                int percentageCompare = Double.compare(
+                        getPlayWinPercentage(r2), getPlayWinPercentage(r1)
+                );
+                if (percentageCompare != 0) {
+                    return percentageCompare;
+                }
+            }
+            return compareIntsDescending(getTimesPlayed(r1), getTimesPlayed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_AVERAGE_SCORE.equals(collectionStatSortMode)) {
+            boolean played1 = getTimesPlayed(r1) > 0;
+            boolean played2 = getTimesPlayed(r2) > 0;
+            if (played1 != played2) {
+                return played1 ? -1 : 1;
+            }
+            if (played1) {
+                int averageCompare = Double.compare(getAverageScore(r2), getAverageScore(r1));
                 if (averageCompare != 0) {
                     return averageCompare;
                 }
-
-                int valueCompare = Double.compare(p2.getValue(), p1.getValue());
-                if (valueCompare != 0) {
-                    return valueCompare;
-                }
-
-                return p1.getName().compareToIgnoreCase(p2.getName());
             }
-        };
+            return compareIntsDescending(getTimesPlayed(r1), getTimesPlayed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_MARQUEE_PLAYS.equals(collectionStatSortMode)) {
+            int marqueeCompare = compareIntsDescending(getMarqueePlays(r1), getMarqueePlays(r2));
+            if (marqueeCompare != 0) {
+                return marqueeCompare;
+            }
+            return compareIntsDescending(getTimesPlayed(r1), getTimesPlayed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_TOURNAMENT_TITLES.equals(collectionStatSortMode)) {
+            int titleCompare = compareIntsDescending(
+                    getTournamentTitlesWhenUsed(r1), getTournamentTitlesWhenUsed(r2)
+            );
+            if (titleCompare != 0) {
+                return titleCompare;
+            }
+            return compareIntsDescending(getTournamentGamesUsed(r1), getTournamentGamesUsed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_LEAGUE_GAMES.equals(collectionStatSortMode)) {
+            int leagueCompare = compareIntsDescending(
+                    getLeagueGamesUsed(r1), getLeagueGamesUsed(r2)
+            );
+            if (leagueCompare != 0) {
+                return leagueCompare;
+            }
+            return compareIntsDescending(getLeagueSeasonsUsed(r1), getLeagueSeasonsUsed(r2));
+        }
+
+        if (COLLECTION_STAT_SORT_RECENTLY_USED.equals(collectionStatSortMode)) {
+            int campaignTimeCompare = compareKnownLongs(
+                    getLastUsedCampaignMillis(r1), getLastUsedCampaignMillis(r2), true
+            );
+            if (campaignTimeCompare != 0) {
+                return campaignTimeCompare;
+            }
+            return compareKnownLongs(
+                    getLastUsedEpochMillis(r1), getLastUsedEpochMillis(r2), true
+            );
+        }
+
+        if (COLLECTION_STAT_SORT_NEVER_USED.equals(collectionStatSortMode)) {
+            boolean neverUsed1 = getTimesPlayed(r1) == 0;
+            boolean neverUsed2 = getTimesPlayed(r2) == 0;
+            if (neverUsed1 != neverUsed2) {
+                return neverUsed1 ? -1 : 1;
+            }
+            return 0;
+        }
+
+        if (COLLECTION_STAT_SORT_RECENTLY_ACQUIRED.equals(collectionStatSortMode)) {
+            int campaignTimeCompare = compareKnownLongs(
+                    getFirstAcquiredCampaignMillis(r1), getFirstAcquiredCampaignMillis(r2), true
+            );
+            if (campaignTimeCompare != 0) {
+                return campaignTimeCompare;
+            }
+            return compareKnownLongs(
+                    getFirstAcquiredEpochMillis(r1), getFirstAcquiredEpochMillis(r2), true
+            );
+        }
+
+        if (COLLECTION_STAT_SORT_LONGEST_OWNED.equals(collectionStatSortMode)) {
+            int campaignTimeCompare = compareKnownLongs(
+                    getFirstAcquiredCampaignMillis(r1), getFirstAcquiredCampaignMillis(r2), false
+            );
+            if (campaignTimeCompare != 0) {
+                return campaignTimeCompare;
+            }
+            return compareKnownLongs(
+                    getFirstAcquiredEpochMillis(r1), getFirstAcquiredEpochMillis(r2), false
+            );
+        }
+
+        if (COLLECTION_STAT_SORT_SOURCE.equals(collectionStatSortMode)) {
+            String source1 = getAcquisitionSourceName(r1);
+            String source2 = getAcquisitionSourceName(r2);
+            return source1.compareToIgnoreCase(source2);
+        }
+
+        return 0;
+    }
+
+    private int compareIntsDescending(int value1, int value2) {
+        return Integer.compare(value2, value1);
+    }
+
+    private int compareKnownLongs(long value1, long value2, boolean descending) {
+        boolean known1 = value1 >= 0L;
+        boolean known2 = value2 >= 0L;
+        if (known1 != known2) {
+            return known1 ? -1 : 1;
+        }
+        if (!known1) {
+            return 0;
+        }
+        return descending ? Long.compare(value2, value1) : Long.compare(value1, value2);
+    }
+
+    private int getGamesUsed(CampaignCardRecord record) {
+        return record == null ? 0 : record.getGamesUsed();
+    }
+
+    private int getTournamentGamesUsed(CampaignCardRecord record) {
+        return record == null ? 0 : record.getTournamentGamesUsed();
+    }
+
+    private int getLeagueGamesUsed(CampaignCardRecord record) {
+        return record == null ? 0 : record.getLeagueGamesUsed();
+    }
+
+    private int getLeagueSeasonsUsed(CampaignCardRecord record) {
+        return record == null ? 0 : record.getLeagueSeasonsUsed();
+    }
+
+    private int getTimesPlayed(CampaignCardRecord record) {
+        return record == null ? 0 : record.getTimesPlayed();
+    }
+
+    private int getTimesWon(CampaignCardRecord record) {
+        return record == null ? 0 : record.getTimesWon();
+    }
+
+    private double getPlayWinPercentage(CampaignCardRecord record) {
+        return record == null ? 0.0 : record.getPlayWinPercentage();
+    }
+
+    private double getAverageScore(CampaignCardRecord record) {
+        return record == null ? 0.0 : record.getAverageScore();
+    }
+
+    private int getMarqueePlays(CampaignCardRecord record) {
+        return record == null ? 0 : record.getMarqueePlays();
+    }
+
+    private int getTournamentTitlesWhenUsed(CampaignCardRecord record) {
+        return record == null ? 0 : record.getTournamentTitlesWhenUsed();
+    }
+
+    private long getLastUsedCampaignMillis(CampaignCardRecord record) {
+        return record == null ? CampaignCardRecord.UNKNOWN_TIME : record.getLastUsedCampaignMillis();
+    }
+
+    private long getLastUsedEpochMillis(CampaignCardRecord record) {
+        return record == null ? CampaignCardRecord.UNKNOWN_TIME : record.getLastUsedEpochMillis();
+    }
+
+    private long getFirstAcquiredCampaignMillis(CampaignCardRecord record) {
+        return record == null ? CampaignCardRecord.UNKNOWN_TIME : record.getFirstAcquiredCampaignMillis();
+    }
+
+    private long getFirstAcquiredEpochMillis(CampaignCardRecord record) {
+        return record == null ? CampaignCardRecord.UNKNOWN_TIME : record.getFirstAcquiredEpochMillis();
+    }
+
+    private String getAcquisitionSourceName(CampaignCardRecord record) {
+        if (record == null || record.getFirstAcquiredSourceDisplayName() == null) {
+            return "Unknown";
+        }
+        return record.getFirstAcquiredSourceDisplayName();
     }
 
     private Set<String> getOwnedPresidentNames(CampaignPlayer player) {
@@ -4885,7 +3130,7 @@ public class RunCampaignMode implements Runnable {
                         taggedCards.add(president);
                     }
                 }
-                Collections.sort(taggedCards, presidentAverageComparator());
+                Collections.sort(taggedCards, PRESIDENT_RATING_ORDER);
                 return new CollectionScope(COLLECTION_SCOPE_TAG, tag, taggedCards);
             }
             return new CollectionScope(COLLECTION_SCOPE_TAG, COLLECTION_TAG_ALL, campaign.getAllPresidents());
@@ -4898,7 +3143,7 @@ public class RunCampaignMode implements Runnable {
                     filteredCards.add(president);
                 }
             }
-            Collections.sort(filteredCards, presidentAverageComparator());
+            Collections.sort(filteredCards, PRESIDENT_RATING_ORDER);
             return new CollectionScope(
                     COLLECTION_SCOPE_FILTERS, buildFullFilterDisplayName(), filteredCards
             );
@@ -5033,264 +3278,39 @@ public class RunCampaignMode implements Runnable {
         return "";
     }
 
-    private int getCollectionScopeTotal(CollectionScope scope) {
-        if (scope == null) {
-            return 0;
-        }
-        return scope.getCandidates().size();
+    private String[] getCollectionStatSortLabels() {
+        return new String[] {
+                COLLECTION_STAT_SORT_NONE,
+                COLLECTION_STAT_SORT_GAMES_USED,
+                COLLECTION_STAT_SORT_TIMES_PLAYED,
+                COLLECTION_STAT_SORT_TIMES_WON,
+                COLLECTION_STAT_SORT_WIN_PERCENTAGE,
+                COLLECTION_STAT_SORT_AVERAGE_SCORE,
+                COLLECTION_STAT_SORT_MARQUEE_PLAYS,
+                COLLECTION_STAT_SORT_TOURNAMENT_TITLES,
+                COLLECTION_STAT_SORT_LEAGUE_GAMES,
+                COLLECTION_STAT_SORT_RECENTLY_USED,
+                COLLECTION_STAT_SORT_NEVER_USED,
+                COLLECTION_STAT_SORT_RECENTLY_ACQUIRED,
+                COLLECTION_STAT_SORT_LONGEST_OWNED,
+                COLLECTION_STAT_SORT_SOURCE
+        };
     }
 
-    private int getCollectionScopeOwnedCount(CampaignPlayer player, CollectionScope scope) {
-        if (player == null || scope == null) {
-            return 0;
-        }
-
-        Set<String> ownedNames = getOwnedPresidentNames(player);
-        int ownedCount = 0;
-        for (President president : scope.getCandidates()) {
-            if (president != null && ownedNames.contains(president.getName())) {
-                ownedCount++;
-            }
-        }
-        return ownedCount;
+    private boolean isCollectionNameSearchActive() {
+        return collectionNameSearch != null
+                && !collectionNameSearch.trim().isEmpty();
     }
 
-    private String buildCollectionTitleText(CollectionScope scope, int owned, int total) {
-        double pct = total == 0 ? 0.0 : owned * 100.0 / total;
-        if (scope == null || COLLECTION_SCOPE_ALL.equals(scope.getScopeType())) {
-            return "Collection - " + owned + "/" + total + " (" + String.format("%.1f", pct) + "%)";
+    private boolean matchesCollectionNameSearch(President president) {
+        if (president == null || president.getName() == null) {
+            return false;
         }
-        return "Collection - " + scope.getDisplayName() + " - " + owned + "/" + total
-                + " (" + String.format("%.1f", pct) + "%)";
-    }
-
-    private void displayLoadedCollectionCards(
-            List<CardIconData> loadedCards, int columns, int ownedInScope,
-            int totalInScope, int missingInScope, CollectionScope scope
-    ) {
-        if (displayPanel == null || !showingCollectionCards) {
-            return;
-        }
-
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(10, 10));
-        wrapper.setOpaque(false);
-
-        wrapper.add(buildRosterTabPanel("Collection"), BorderLayout.NORTH);
-
-        JPanel body = new JPanel(new BorderLayout(10, 10));
-        body.setOpaque(false);
-        body.add(buildCollectionTopPanel(ownedInScope, totalInScope, missingInScope, scope), BorderLayout.NORTH);
-
-        if (loadedCards.isEmpty()) {
-            body.add(makeCenteredDisplayMessage("No cards match these filters."), BorderLayout.CENTER);
-        } else {
-            JPanel cardGrid = new JPanel(new GridLayout(0, columns, 20, 20));
-            cardGrid.setBackground(new Color(255, 253, 245));
-            cardGrid.setBorder(new EmptyBorder(8, 14, 8, 14));
-
-            for (CardIconData cardData : loadedCards) {
-                cardGrid.add(buildPresidentCardPanel(
-                        cardData.getPresident(), cardData.getImageWidth(), cardData.getIcon(), cardData.isOwned()
-                ));
-            }
-            body.add(cardGrid, BorderLayout.CENTER);
-        }
-
-        wrapper.add(body, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
-        updateDisplayPanel();
-    }
-
-    private JPanel buildCollectionTopPanel(
-            int ownedInScope, int totalInScope, int missingInScope, CollectionScope scope
-    ) {
-        JPanel topPanel = new JPanel(new BorderLayout(8, 8));
-        topPanel.setOpaque(false);
-
-        String scopeDescription = scope == null ? "All Cards" : scope.getDisplayName();
-        String eligibilityText = buildCollectionEligibilityText(scope, ownedInScope, totalInScope);
-
-        JLabel guidance = new JLabel(
-                "<html><center>Browse your collection by all cards, era, tag, or full filters. Missing cards are shown dimmed in grayscale. Right-click a card to zoom.<br>"
-                        + "Scope: " + escapeHtml(scopeDescription)
-                        + " | Owned: " + ownedInScope + "/" + totalInScope
-                        + " | Missing: " + missingInScope
-                        + eligibilityText
-                        + " | Showing: " + escapeHtml(collectionOwnershipFilter)
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        guidance.setFont(new Font("Dialog", Font.PLAIN, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        guidance.setForeground(new Color(70, 70, 70));
-        topPanel.add(guidance, BorderLayout.NORTH);
-
-        JPanel controls = new JPanel(new FlowLayout(FlowLayout.CENTER, 14, 4));
-        controls.setOpaque(false);
-
-        JLabel viewLabel = new JLabel("View:");
-        viewLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        controls.add(viewLabel);
-
-        JComboBox<String> scopeCombo = new JComboBox<String>(new String[] {
-                COLLECTION_SCOPE_PROGRESS,
-                COLLECTION_SCOPE_ALL,
-                COLLECTION_SCOPE_ERA,
-                COLLECTION_SCOPE_TAG,
-                COLLECTION_SCOPE_FILTERS
-        });
-        scopeCombo.setSelectedItem(collectionScopeMode);
-        scopeCombo.setFont(new Font("Dialog", Font.PLAIN, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        scopeCombo.addActionListener(e -> {
-            collectionScopeMode = (String) scopeCombo.getSelectedItem();
-            displayCollectionCards();
-        });
-        controls.add(scopeCombo);
-
-        if (COLLECTION_SCOPE_ERA.equals(collectionScopeMode)) {
-            JLabel eraLabel = new JLabel("Era:");
-            eraLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-            controls.add(eraLabel);
-
-            JComboBox<String> eraCombo = new JComboBox<String>(getCollectionEraFilterLabels());
-            eraCombo.setSelectedItem(getCollectionEraFilterLabel());
-            eraCombo.setFont(new Font("Dialog", Font.PLAIN, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-            eraCombo.addActionListener(e -> {
-                collectionEraFilterId = getCollectionEraIdForLabel((String) eraCombo.getSelectedItem());
-                displayCollectionCards();
-            });
-            controls.add(eraCombo);
-        }
-
-        if (COLLECTION_SCOPE_TAG.equals(collectionScopeMode)) {
-            JLabel tagLabel = new JLabel("Tag:");
-            tagLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-            controls.add(tagLabel);
-
-            JComboBox<String> tagCombo = new JComboBox<String>(getCollectionTagFilterLabels());
-            tagCombo.setSelectedItem(collectionTagFilter);
-            tagCombo.setFont(new Font("Dialog", Font.PLAIN, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-            tagCombo.addActionListener(e -> {
-                collectionTagFilter = (String) tagCombo.getSelectedItem();
-                displayCollectionCards();
-            });
-            controls.add(tagCombo);
-        }
-
-        JLabel ownershipLabel = new JLabel("Cards:");
-        ownershipLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        controls.add(ownershipLabel);
-
-        JComboBox<String> ownershipCombo = new JComboBox<String>(new String[] {
-                COLLECTION_OWNERSHIP_OWNED,
-                COLLECTION_OWNERSHIP_MISSING,
-                COLLECTION_OWNERSHIP_ALL
-        });
-        ownershipCombo.setSelectedItem(collectionOwnershipFilter);
-        ownershipCombo.setFont(new Font("Dialog", Font.PLAIN, Math.max(13, (int) (15 * (cardSize / 275.0)))));
-        ownershipCombo.addActionListener(e -> {
-            collectionOwnershipFilter = (String) ownershipCombo.getSelectedItem();
-            displayCollectionCards();
-        });
-        controls.add(ownershipCombo);
-
-        JPanel controlRows = new JPanel(new GridLayout(0, 1, 0, 3));
-        controlRows.setOpaque(false);
-        controlRows.add(controls);
-        if (COLLECTION_SCOPE_FILTERS.equals(collectionScopeMode)) {
-            controlRows.add(buildCollectionFullFilterPanel());
-        }
-
-        topPanel.add(controlRows, BorderLayout.SOUTH);
-        return topPanel;
-    }
-
-    private JPanel buildCollectionFullFilterPanel() {
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 2));
-        row.setOpaque(false);
-
-        addFullFilterCombo(row, "Era:", getFullFilterEraLabels(), collectionFullEraFilter, value -> {
-            collectionFullEraFilter = value;
-            displayCollectionCards();
-        });
-
-        addFullFilterCombo(row, "Tag:", getFullFilterTagLabels(), collectionFullTagFilter, value -> {
-            collectionFullTagFilter = value;
-            displayCollectionCards();
-        });
-
-        addFullFilterCombo(row, "Party:", getCandidateFieldFilterLabels(COLLECTION_PARTY_ALL, "party"),
-                collectionFullPartyFilter, value -> {
-                    collectionFullPartyFilter = value;
-                    displayCollectionCards();
-                });
-
-        addFullFilterCombo(row, "State:", getCandidateFieldFilterLabels(COLLECTION_STATE_ALL, "state"),
-                collectionFullStateFilter, value -> {
-                    collectionFullStateFilter = value;
-                    displayCollectionCards();
-                });
-
-        addFullFilterCombo(row, "Region:", getCandidateFieldFilterLabels(COLLECTION_REGION_ALL, "region"),
-                collectionFullRegionFilter, value -> {
-                    collectionFullRegionFilter = value;
-                    displayCollectionCards();
-                });
-
-        addFullFilterCombo(row, "Ideology:", getCandidateFieldFilterLabels(COLLECTION_IDEOLOGY_ALL, "ideology"),
-                collectionFullIdeologyFilter, value -> {
-                    collectionFullIdeologyFilter = value;
-                    displayCollectionCards();
-                });
-
-        JButton clearButton = makeDashboardButton("Clear Filters");
-        clearButton.setFont(new Font("Dialog", Font.BOLD, Math.max(10, (int) (11 * (cardSize / 275.0)))));
-        clearButton.addActionListener(e -> {
-            resetFullCollectionFilters();
-            displayCollectionCards();
-        });
-        row.add(clearButton);
-
-        return row;
-    }
-
-    private void addFullFilterCombo(
-            JPanel row, String labelText, String[] values, String selectedValue, FilterSelectionHandler handler
-    ) {
-        JLabel label = new JLabel(labelText);
-        label.setFont(new Font("Dialog", Font.BOLD, Math.max(12, (int) (14 * (cardSize / 275.0)))));
-        row.add(label);
-
-        JComboBox<String> combo = new JComboBox<String>(values);
-        combo.setSelectedItem(selectedValue);
-        combo.setFont(new Font("Dialog", Font.PLAIN, Math.max(11, (int) (12 * (cardSize / 275.0)))));
-        Dimension preferredSize = combo.getPreferredSize();
-        combo.setPreferredSize(new Dimension(getFullFilterComboWidth(labelText), preferredSize.height));
-        combo.addActionListener(e -> {
-            Object selected = combo.getSelectedItem();
-            handler.onSelect(selected == null ? "" : selected.toString());
-        });
-        row.add(combo);
-    }
-
-    private int getFullFilterComboWidth(String labelText) {
-        double scale = Math.max(0.85, cardSize / 275.0);
-        int baseWidth;
-        if ("Tag:".equals(labelText)) {
-            baseWidth = 145;
-        } else if ("Era:".equals(labelText)) {
-            baseWidth = 125;
-        } else if ("State:".equals(labelText)) {
-            baseWidth = 80;
-        } else if ("Region:".equals(labelText)) {
-            baseWidth = 105;
-        } else {
-            baseWidth = 115;
-        }
-        return Math.max(70, (int) Math.round(baseWidth * scale));
+        String query = collectionNameSearch == null
+                ? ""
+                : collectionNameSearch.trim().toLowerCase(Locale.ROOT);
+        return query.isEmpty()
+                || president.getName().toLowerCase(Locale.ROOT).contains(query);
     }
 
     private void resetFullCollectionFilters() {
@@ -5300,56 +3320,7 @@ public class RunCampaignMode implements Runnable {
         collectionFullStateFilter = COLLECTION_STATE_ALL;
         collectionFullRegionFilter = COLLECTION_REGION_ALL;
         collectionFullIdeologyFilter = COLLECTION_IDEOLOGY_ALL;
-    }
-
-    private String buildCollectionEligibilityText(CollectionScope scope, int ownedInScope, int totalInScope) {
-        if (scope == null) {
-            return "";
-        }
-
-        if (COLLECTION_SCOPE_ERA.equals(scope.getScopeType()) && scope.getTournament() != null) {
-            int required = scope.getTournament().getRequiredEraCards();
-            if (ownedInScope >= required) {
-                return " | Era deck strength: "
-                        + String.format("%.2f", getScopedOwnedDeckStrength(scope, required));
-            }
-            return " | Need " + (required - ownedInScope) + " more for era tournament entry";
-        }
-
-        if (COLLECTION_SCOPE_TAG.equals(scope.getScopeType()) && !COLLECTION_TAG_ALL.equals(scope.getDisplayName())) {
-            if (totalInScope < TAG_TOURNAMENT_REQUIRED_CARDS) {
-                return " | Below future tag tournament size";
-            }
-            if (ownedInScope >= TAG_TOURNAMENT_REQUIRED_CARDS) {
-                return " | Tag deck strength: "
-                        + String.format("%.2f", getScopedOwnedDeckStrength(scope, TAG_TOURNAMENT_REQUIRED_CARDS));
-            }
-            return " | Need " + (TAG_TOURNAMENT_REQUIRED_CARDS - ownedInScope)
-                    + " more for future tag tournament entry";
-        }
-
-        return "";
-    }
-
-    private double getScopedOwnedDeckStrength(CollectionScope scope, int requiredCards) {
-        if (campaign == null || campaign.getPlayer() == null || scope == null || requiredCards <= 0) {
-            return 0.0;
-        }
-
-        Set<String> ownedNames = getOwnedPresidentNames(campaign.getPlayer());
-        ArrayList<President> eligibleOwnedCards = new ArrayList<President>();
-        for (President president : scope.getCandidates()) {
-            if (president != null && ownedNames.contains(president.getName())) {
-                eligibleOwnedCards.add(president);
-            }
-        }
-
-        Collections.sort(eligibleOwnedCards, presidentAverageComparator());
-        if (eligibleOwnedCards.size() < requiredCards) {
-            return 0.0;
-        }
-
-        return calculateDeckStrength(new ArrayList<President>(eligibleOwnedCards.subList(0, requiredCards)));
+        collectionNameSearch = "";
     }
 
     private String[] getCollectionEraFilterLabels() {
@@ -5367,61 +3338,38 @@ public class RunCampaignMode implements Runnable {
         ArrayList<String> labels = new ArrayList<String>();
         labels.add(COLLECTION_TAG_ALL);
         if (campaign != null) {
-            labels.addAll(getEligibleCollectionTags());
+            labels.addAll(collectionTagGroups(campaign.getEraTournaments()).keySet());
         }
         return labels.toArray(new String[labels.size()]);
     }
 
-    private List<String> getEligibleCollectionTags() {
-        ArrayList<String> tags = new ArrayList<String>();
-        if (campaign == null) {
-            return tags;
-        }
-
-        for (String tag : CardData.getAllTags()) {
-            if (tag == null || tag.trim().isEmpty() || isEraTag(tag)) {
-                continue;
-            }
-            int count = getCandidateCountForTag(tag);
-            if (count > 0) {
-                tags.add(tag);
+    private Map<String, List<President>> collectionTagGroups(List<CampaignTournament> eras) {
+        Set<String> eraNames = new HashSet<>();
+        for (CampaignTournament era : eras) {
+            if (era != null) {
+                eraNames.add(era.getScopeName().toLowerCase(Locale.US));
             }
         }
-        Collections.sort(tags);
-        return tags;
-    }
 
-    private boolean isEraTag(String tag) {
-        if (tag == null) {
-            return false;
-        }
-
-        String cleaned = tag.trim();
-        if (cleaned.endsWith(" Era")) {
-            return true;
-        }
-
-        if (campaign != null) {
-            for (CampaignTournament tournament : campaign.getEraTournaments()) {
-                if (tournament != null && cleaned.equalsIgnoreCase(tournament.getScopeName())) {
-                    return true;
+        Map<String, List<President>> byTagKey = new HashMap<>();
+        for (President candidate : campaign.getAllPresidents()) {
+            if (candidate != null) {
+                for (String key : candidate.getTagSet()) {
+                    byTagKey.computeIfAbsent(key, unused -> new ArrayList<>()).add(candidate);
                 }
             }
         }
-        return false;
-    }
 
-    private int getCandidateCountForTag(String tag) {
-        if (campaign == null || tag == null || tag.trim().isEmpty()) {
-            return 0;
-        }
-        int count = 0;
-        for (President president : campaign.getAllPresidents()) {
-            if (president != null && president.hasTag(tag)) {
-                count++;
+        // The catalog supplies the display spelling and sort order. Campaign scopes omit era tags.
+        Map<String, List<President>> groups = new LinkedHashMap<>();
+        for (String tag : CardData.getAllTags()) {
+            String key = tag.toLowerCase(Locale.US);
+            List<President> candidates = byTagKey.get(key);
+            if (candidates != null && !tag.endsWith(" Era") && !eraNames.contains(key)) {
+                groups.put(tag, candidates);
             }
         }
-        return count;
+        return groups;
     }
 
     private String getCollectionEraFilterLabel() {
@@ -5458,453 +3406,272 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void cancelCollectionLoadWorker() {
-        collectionLoadRequestId++;
-        if (collectionLoadWorker != null && !collectionLoadWorker.isDone()) {
-            collectionLoadWorker.cancel(true);
-        }
+        SwingWorker<?, ?> worker = collectionLoadWorker;
         collectionLoadWorker = null;
+        if (worker != null && !worker.isDone()) {
+            worker.cancel(true);
+        }
     }
 
-    private JPanel buildRosterTabPanel(String selectedTab) {
-        JPanel tabPanel = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 0));
-        tabPanel.setOpaque(false);
-        tabPanel.setBorder(new EmptyBorder(0, 0, 8, 0));
-
-        JButton activeDeckTab = makeDashboardButton("Active Deck");
-        JButton collectionTab = makeDashboardButton("Collection");
-        JButton trophyTab = makeDashboardButton("Trophy Cabinet");
-
-        boolean activeSelected = "Active Deck".equals(selectedTab);
-        boolean collectionSelected = "Collection".equals(selectedTab);
-        boolean trophySelected = "Trophy Cabinet".equals(selectedTab);
-
-        styleRosterTabButton(activeDeckTab, activeSelected);
-        styleRosterTabButton(collectionTab, collectionSelected);
-        styleRosterTabButton(trophyTab, trophySelected);
-
-        activeDeckTab.addActionListener(e -> displayActiveDeckCards());
-        collectionTab.addActionListener(e -> displayCollectionCards());
-        trophyTab.addActionListener(e -> displayTrophyCabinet());
-
-        tabPanel.add(activeDeckTab);
-        tabPanel.add(collectionTab);
-        tabPanel.add(trophyTab);
-        return tabPanel;
+    private void leaveRosterScreen() {
+        if (collectionSpine != null) collectionSpine.setVisible(false);
+        deckEditor = null;
+        cancelCollectionLoadWorker();
+        showingActiveDeckCards = false;
+        showingCollectionCards = false;
     }
 
-    private void styleRosterTabButton(JButton button, boolean selected) {
-        if (button == null) {
+    private void navigateRoster(Runnable destination) {
+        playButtonSound();
+        destination.run();
+    }
+
+    private void refreshObjectiveBadge() {
+        if (collectionSpine == null) return;
+        CampaignPlayer player = campaign == null ? null : campaign.getPlayer();
+        collectionSpine.setReadyRewards(player == null ? 0 : player.getObjectiveProgress().readyRewardCount());
+    }
+
+    private void showRosterHeader(String selected) {
+        refreshObjectiveBadge();
+        collectionSpine.select(selected);
+        collectionSpine.setVisible(true);
+    }
+
+    private void displayPersonalCardHallOfFame() {
+        selectCampaignSection(CampaignSection.COLLECTION);
+        leaveRosterScreen();
+
+        if (displayPanel == null) {
             return;
         }
-        button.setEnabled(!selected);
-        if (selected) {
-            button.setForeground(new Color(20, 35, 65));
-            button.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(new Color(222, 162, 6), 2),
-                    new EmptyBorder(2, 8, 2, 8)
-            ));
-            button.setBorderPainted(true);
+
+        displayTitleLabel.setText("Personal Card Hall of Fame");
+        displayPanel.removeAll();
+        displayPanel.setLayout(new BorderLayout());
+
+        showRosterHeader("Hall of Fame");
+        CampaignPlayer player = campaign == null ? null : campaign.getPlayer();
+        displayPanel.add(new CampaignHallOfFameView(deckArt, imageCache,
+                buildPersonalCardHallOfFameSlots(player),
+                card -> displayCollectionCardZoom(card, true, "Hall of Fame", this::displayPersonalCardHallOfFame)), BorderLayout.CENTER);
+        updateDisplayPanel();
+    }
+
+    private List<CampaignHallOfFameView.Slot> buildPersonalCardHallOfFameSlots(CampaignPlayer player) {
+        List<CampaignHallOfFameView.Slot> slots = new ArrayList<>(5);
+        List<President> ownedCards = player == null
+                ? new ArrayList<President>()
+                : player.getPresidentCollection();
+
+        President highestRated = null;
+        President oldestCard = null;
+        CampaignCardRecord oldestRecord = null;
+        President mostUsed = null;
+        CampaignCardRecord mostUsedRecord = null;
+        President highestAverageScore = null;
+        CampaignCardRecord highestAverageScoreRecord = null;
+        President highestWinPct = null;
+        CampaignCardRecord highestWinPctRecord = null;
+
+        for (President president : ownedCards) {
+            if (president == null) {
+                continue;
+            }
+
+            if (highestRated == null
+                    || president.getAv() > highestRated.getAv()
+                    || (Double.compare(president.getAv(), highestRated.getAv()) == 0
+                    && comparePresidentNames(president, highestRated) < 0)) {
+                highestRated = president;
+            }
+
+            CampaignCardRecord record = player.getCardRecord(president);
+            if (record == null) {
+                continue;
+            }
+
+            if (hasKnownFirstAcquisitionTime(record)
+                    && (oldestRecord == null
+                    || compareFirstAcquisition(record, oldestRecord) < 0
+                    || (compareFirstAcquisition(record, oldestRecord) == 0
+                    && comparePresidentNames(president, oldestCard) < 0))) {
+                oldestCard = president;
+                oldestRecord = record;
+            }
+
+            if (record.getTimesPlayed() > 0
+                    && (mostUsedRecord == null
+                    || record.getTimesPlayed() > mostUsedRecord.getTimesPlayed()
+                    || (record.getTimesPlayed() == mostUsedRecord.getTimesPlayed()
+                    && compareHallOfFameTieBreak(president, mostUsed, record, mostUsedRecord) < 0))) {
+                mostUsed = president;
+                mostUsedRecord = record;
+            }
+
+            if (record.getTimesPlayed() > 0
+                    && (highestAverageScoreRecord == null
+                    || record.getAverageScore() > highestAverageScoreRecord.getAverageScore()
+                    || (Double.compare(
+                            record.getAverageScore(), highestAverageScoreRecord.getAverageScore()
+                    ) == 0 && compareHallOfFameTieBreak(
+                            president, highestAverageScore, record, highestAverageScoreRecord
+                    ) < 0))) {
+                highestAverageScore = president;
+                highestAverageScoreRecord = record;
+            }
+
+            if (record.getTimesPlayed() >= 5
+                    && (highestWinPctRecord == null
+                    || record.getPlayWinPercentage() > highestWinPctRecord.getPlayWinPercentage()
+                    || (Double.compare(
+                            record.getPlayWinPercentage(), highestWinPctRecord.getPlayWinPercentage()
+                    ) == 0 && compareHallOfFameTieBreak(
+                            president, highestWinPct, record, highestWinPctRecord
+                    ) < 0))) {
+                highestWinPct = president;
+                highestWinPctRecord = record;
+            }
         }
+
+        slots.add(new CampaignHallOfFameView.Slot(
+                "Highest Rated Card",
+                highestRated,
+                highestRated == null
+                        ? "No owned cards yet"
+                        : String.format(Locale.ROOT, "%.2f rating", highestRated.getAv())
+        ));
+        slots.add(new CampaignHallOfFameView.Slot(
+                "Oldest Card",
+                oldestCard,
+                oldestRecord == null
+                        ? "No known acquisition date"
+                        : buildOldestCardHallOfFameText(oldestRecord)
+        ));
+        slots.add(new CampaignHallOfFameView.Slot(
+                "Most Used Card",
+                mostUsed,
+                mostUsedRecord == null
+                        ? "No cards played yet"
+                        : mostUsedRecord.getTimesPlayed()
+                                + (mostUsedRecord.getTimesPlayed() == 1 ? " play" : " plays")
+        ));
+        slots.add(new CampaignHallOfFameView.Slot(
+                "Highest Average Score",
+                highestAverageScore,
+                highestAverageScoreRecord == null
+                        ? "No scored plays yet"
+                        : String.format(Locale.ROOT, "%.1f average", highestAverageScoreRecord.getAverageScore())
+                                + " · " + highestAverageScoreRecord.getTimesPlayed()
+                                + (highestAverageScoreRecord.getTimesPlayed() == 1 ? " play" : " plays")
+        ));
+        slots.add(new CampaignHallOfFameView.Slot(
+                "Highest Win %",
+                highestWinPct,
+                highestWinPctRecord == null
+                        ? "One card needs 5 plays"
+                        : String.format(Locale.ROOT, "%.1f%%", highestWinPctRecord.getPlayWinPercentage())
+                                + " · " + highestWinPctRecord.getPlayRecordText()
+        ));
+        return slots;
+    }
+
+    private int comparePresidentNames(President p1, President p2) {
+        String name1 = p1 == null || p1.getName() == null ? "" : p1.getName();
+        String name2 = p2 == null || p2.getName() == null ? "" : p2.getName();
+        return name1.compareToIgnoreCase(name2);
+    }
+
+    private int compareHallOfFameTieBreak(
+            President candidate, President current,
+            CampaignCardRecord candidateRecord, CampaignCardRecord currentRecord
+    ) {
+        int candidatePlays = candidateRecord == null ? 0 : candidateRecord.getTimesPlayed();
+        int currentPlays = currentRecord == null ? 0 : currentRecord.getTimesPlayed();
+        if (candidatePlays != currentPlays) {
+            return currentPlays - candidatePlays;
+        }
+
+        double candidateRating = candidate == null ? 0.0 : candidate.getAv();
+        double currentRating = current == null ? 0.0 : current.getAv();
+        int ratingCompare = Double.compare(currentRating, candidateRating);
+        if (ratingCompare != 0) {
+            return ratingCompare;
+        }
+        return comparePresidentNames(candidate, current);
+    }
+
+    private boolean hasKnownFirstAcquisitionTime(CampaignCardRecord record) {
+        return record != null
+                && (record.getFirstAcquiredCampaignMillis() >= 0L
+                || record.getFirstAcquiredEpochMillis() >= 0L);
+    }
+
+    private int compareFirstAcquisition(
+            CampaignCardRecord first, CampaignCardRecord second
+    ) {
+        if (first == null) {
+            return second == null ? 0 : 1;
+        }
+        if (second == null) {
+            return -1;
+        }
+
+        long firstCampaign = first.getFirstAcquiredCampaignMillis();
+        long secondCampaign = second.getFirstAcquiredCampaignMillis();
+        if (firstCampaign >= 0L && secondCampaign >= 0L) {
+            return Long.compare(firstCampaign, secondCampaign);
+        }
+        if (firstCampaign >= 0L) {
+            return -1;
+        }
+        if (secondCampaign >= 0L) {
+            return 1;
+        }
+
+        return Long.compare(
+                first.getFirstAcquiredEpochMillis(), second.getFirstAcquiredEpochMillis()
+        );
+    }
+
+    private String buildOldestCardHallOfFameText(CampaignCardRecord record) {
+        long elapsed = record.getFirstAcquiredCampaignMillis();
+        String time = elapsed < 0 ? formatCardRecordDate(record.getFirstAcquiredEpochMillis())
+                : elapsed < 60000L ? "Campaign start" : CampaignPlayer.formatPlayTime(elapsed) + " in";
+        return time + " · " + record.getFirstAcquiredSourceDisplayName();
     }
 
     private void refreshActiveDeckCards() {
-        if (activeDeckEditMode) {
-            refreshActiveDeckEditorCards();
-        } else {
-            refreshActiveDeckViewCards();
-        }
-    }
-
-    private void refreshActiveDeckViewCards() {
-        if (displayPanel == null) {
+        if (displayPanel == null) return;
+        if (activeDeckEditMode && deckEditor != null && deckEditor.getParent() == displayPanel) {
+            deckEditor.updateDraft(activeDeckDraft, calculateDeckStrength(activeDeckDraft));
             return;
         }
 
         cancelCollectionLoadWorker();
-
         displayPanel.removeAll();
         displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-
+        displayTitleLabel.setText("Active Deck");
+        showRosterHeader("Active Deck");
         if (campaign == null || campaign.getPlayer() == null) {
-            displayTitleLabel.setText("Active Deck");
             displayPanel.add(makeCenteredDisplayMessage("No campaign loaded."), BorderLayout.CENTER);
-            updateDisplayPanel();
-            return;
-        }
-
-        List<President> activeDeck = campaign.getActiveDeck();
-        displayTitleLabel.setText("Active Deck - " + campaign.getActiveDeckModeLabel()
-                + " | " + campaign.getActiveDeckSize() + "/" + campaign.getActiveDeckMaxSize()
-                + " | Strength: " + String.format("%.2f", campaign.getActiveDeckStrength()));
-
-        JPanel wrapper = new JPanel(new BorderLayout(12, 12));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(10, 14, 12, 14));
-        wrapper.add(buildRosterTabPanel("Active Deck"), BorderLayout.NORTH);
-
-        JPanel body = new JPanel(new BorderLayout(12, 12));
-        body.setOpaque(false);
-        body.add(buildActiveDeckViewTopPanel(), BorderLayout.NORTH);
-
-        if (activeDeck == null || activeDeck.isEmpty()) {
-            body.add(makeCenteredDisplayMessage("No active deck cards yet. Open starter packs first."), BorderLayout.CENTER);
-            wrapper.add(body, BorderLayout.CENTER);
-            displayPanel.add(wrapper, BorderLayout.NORTH);
-            updateDisplayPanel();
-            return;
-        }
-
-        JPanel cardGrid = new JPanel(new GridLayout(0, 5, 18, 14));
-        cardGrid.setBackground(new Color(255, 253, 245));
-        cardGrid.setBorder(new EmptyBorder(8, 14, 8, 14));
-
-        int imageWidth = getLargeCardImageWidth();
-        for (President president : activeDeck) {
-            cardGrid.add(buildPresidentCardPanel(president, imageWidth));
-        }
-
-        body.add(cardGrid, BorderLayout.CENTER);
-        wrapper.add(body, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
-        updateDisplayPanel();
-    }
-
-    private JPanel buildActiveDeckViewTopPanel() {
-        JPanel topPanel = new JPanel(new BorderLayout(18, 0));
-        topPanel.setOpaque(false);
-        topPanel.setBorder(new EmptyBorder(0, 8, 4, 8));
-
-        JLabel guidance = new JLabel(
-                "<html><b>Quick Match Lineup</b><br>"
-                        + "Mode: " + escapeHtml(campaign.getActiveDeckModeLabel())
-                        + " | Cards: " + campaign.getActiveDeckSize() + "/" + campaign.getActiveDeckMaxSize()
-                        + " | Strength: " + String.format("%.2f", campaign.getActiveDeckStrength())
-                        + "</html>",
-                SwingConstants.LEFT
-        );
-        guidance.setFont(new Font("Dialog", Font.PLAIN, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        guidance.setForeground(new Color(70, 70, 70));
-        topPanel.add(guidance, BorderLayout.CENTER);
-
-        JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
-        controls.setOpaque(false);
-
-        JButton editButton = makeDashboardButton("Edit");
-        editButton.addActionListener(e -> displayActiveDeckEditorCards());
-        controls.add(editButton);
-
-        topPanel.add(controls, BorderLayout.EAST);
-        return topPanel;
-    }
-
-    private void refreshActiveDeckEditorCards() {
-        if (displayPanel == null) {
-            return;
-        }
-
-        cancelCollectionLoadWorker();
-
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        if (campaign == null || campaign.getPlayer() == null) {
-            displayTitleLabel.setText("Active Deck Editor");
-            displayPanel.add(makeCenteredDisplayMessage("No campaign loaded."), BorderLayout.CENTER);
-            updateDisplayPanel();
-            return;
-        }
-
-        CampaignPlayer player = campaign.getPlayer();
-        ensureActiveDeckDraftInitialized();
-
-        displayTitleLabel.setText("Active Deck Editor - " + campaign.getActiveDeckModeLabel()
-                + " | " + campaign.getActiveDeckSize() + "/" + campaign.getActiveDeckMaxSize()
-                + " | Strength: " + String.format("%.2f", campaign.getActiveDeckStrength()));
-
-        List<President> ownedCards = player.getPresidentCollection();
-        Collections.sort(ownedCards, presidentAverageComparator());
-
-        final int ownedImageWidth = getActiveDeckManagerCollectionCardImageWidth();
-        final int ownedImageHeight = getCardImageHeight(ownedImageWidth);
-        final int columns = getActiveDeckManagerCollectionColumnCount(ownedImageWidth);
-        final long requestId = ++collectionLoadRequestId;
-
-        final int totalOwnedCardsToLoad = ownedCards.size();
-        final JLabel loadingLabel = makeCenteredDisplayMessage(
-                buildLoadingImagesMessage("Loading Active Deck editor images", 0, totalOwnedCardsToLoad)
-        );
-        displayPanel.add(loadingLabel, BorderLayout.CENTER);
-        updateDisplayPanel();
-
-        collectionLoadWorker = new SwingWorker<List<CardIconData>, Integer>() {
-            @Override
-            protected List<CardIconData> doInBackground() {
-                List<CardIconData> loadedCards = new ArrayList<CardIconData>();
-                int loadedCount = 0;
-                for (President president : ownedCards) {
-                    if (isCancelled()) {
-                        return loadedCards;
-                    }
-
-                    ImageIcon icon = loadScaledIcon(president.getImageURL(), ownedImageWidth, ownedImageHeight);
-                    loadedCards.add(new CardIconData(president, ownedImageWidth, icon, true));
-                    loadedCount++;
-                    publish(loadedCount);
-                }
-                return loadedCards;
-            }
-
-            @Override
-            protected void process(List<Integer> chunks) {
-                if (chunks == null || chunks.isEmpty() || isCancelled()
-                        || requestId != collectionLoadRequestId || !showingActiveDeckCards) {
-                    return;
-                }
-                int loadedCount = chunks.get(chunks.size() - 1);
-                setCenteredDisplayMessage(
-                        loadingLabel,
-                        buildLoadingImagesMessage(
-                                "Loading Active Deck editor images", loadedCount, totalOwnedCardsToLoad
-                        )
-                );
-            }
-
-            @Override
-            protected void done() {
-                if (isCancelled() || requestId != collectionLoadRequestId || !showingActiveDeckCards) {
-                    return;
-                }
-
-                try {
-                    displayLoadedActiveDeckManager(get(), columns);
-                } catch (Exception e) {
-                    displayPanel.removeAll();
-                    displayPanel.setLayout(new BorderLayout());
-                    displayPanel.add(makeCenteredDisplayMessage(
-                            "Could not load Active Deck editor images. Try reopening Active Deck."
-                    ), BorderLayout.CENTER);
-                    updateDisplayPanel();
-                }
-            }
-        };
-        collectionLoadWorker.execute();
-    }
-
-    private void displayLoadedActiveDeckManager(List<CardIconData> loadedOwnedCards, int collectionColumns) {
-        if (displayPanel == null || !showingActiveDeckCards) {
-            return;
-        }
-
-        ensureActiveDeckDraftInitialized();
-
-        displayPanel.removeAll();
-        displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(14, 14));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(18, 18, 18, 18));
-
-        wrapper.add(buildRosterTabPanel("Active Deck"), BorderLayout.NORTH);
-
-        JPanel body = new JPanel(new BorderLayout(14, 14));
-        body.setOpaque(false);
-        body.add(buildActiveDeckManagerTopPanel(), BorderLayout.NORTH);
-
-        JPanel centerPanel = new JPanel(new BorderLayout(18, 18));
-        centerPanel.setOpaque(false);
-        centerPanel.add(buildActiveDeckDraftPanel(), BorderLayout.NORTH);
-        centerPanel.add(buildActiveDeckOwnedCollectionPanel(loadedOwnedCards, collectionColumns), BorderLayout.CENTER);
-        body.add(centerPanel, BorderLayout.CENTER);
-        wrapper.add(body, BorderLayout.CENTER);
-
-        displayPanel.add(wrapper, BorderLayout.NORTH);
-        updateDisplayPanel();
-    }
-
-    private JPanel buildActiveDeckManagerTopPanel() {
-        JPanel topPanel = new JPanel(new BorderLayout(10, 10));
-        topPanel.setOpaque(false);
-
-        int maxSize = campaign.getActiveDeckMaxSize();
-        int draftSize = activeDeckDraft == null ? 0 : activeDeckDraft.size();
-        double draftStrength = calculateDeckStrength(activeDeckDraft);
-
-        String statusText = "<html><center><b>Active Deck Editor</b><br>"
-                + "Current Mode: " + escapeHtml(campaign.getActiveDeckModeLabel())
-                + " | Draft: " + draftSize + "/" + maxSize
-                + " | Draft Strength: " + String.format("%.2f", draftStrength)
-                + "<br>Click cards below to add/remove them. Save Custom Deck requires exactly "
-                + maxSize + " cards. Era tournament decks are still auto-built by era."
-                + "</center></html>";
-
-        JLabel guidance = new JLabel(statusText, SwingConstants.CENTER);
-        guidance.setFont(new Font("Dialog", Font.PLAIN, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        guidance.setForeground(new Color(70, 70, 70));
-        topPanel.add(guidance, BorderLayout.NORTH);
-
-        JPanel controls = new JPanel(new FlowLayout(FlowLayout.CENTER, 14, 4));
-        controls.setOpaque(false);
-
-        JButton viewButton = makeDashboardButton("View Active Deck");
-        viewButton.addActionListener(e -> displayActiveDeckCards());
-        controls.add(viewButton);
-
-        JButton autoModeButton = makeDashboardButton("Use Auto-Best");
-        autoModeButton.addActionListener(e -> setAutoBestActiveDeckFromUI());
-        controls.add(autoModeButton);
-
-        JButton buildBestButton = makeDashboardButton("Draft Best 10");
-        buildBestButton.addActionListener(e -> autoBuildBestActiveDeckDraft());
-        controls.add(buildBestButton);
-
-        JButton clearButton = makeDashboardButton("Clear Draft");
-        clearButton.addActionListener(e -> clearActiveDeckDraft());
-        controls.add(clearButton);
-
-        JButton saveCustomButton = makeDashboardButton("Save Custom");
-        saveCustomButton.addActionListener(e -> saveCustomActiveDeckDraft());
-        controls.add(saveCustomButton);
-
-        topPanel.add(controls, BorderLayout.SOUTH);
-        return topPanel;
-    }
-
-    private JPanel buildActiveDeckDraftPanel() {
-        JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setOpaque(false);
-
-        JLabel title = new JLabel("Selected Active Deck Draft", SwingConstants.CENTER);
-        title.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (18 * (cardSize / 275.0)))));
-        title.setForeground(new Color(20, 35, 65));
-        panel.add(title, BorderLayout.NORTH);
-
-        JPanel cardGrid = new JPanel(new GridLayout(0, 5, 18, 18));
-        cardGrid.setBackground(new Color(255, 253, 245));
-        cardGrid.setBorder(new EmptyBorder(8, 8, 8, 8));
-
-        int imageWidth = getActiveDeckManagerSelectedCardImageWidth();
-        int maxSize = campaign.getActiveDeckMaxSize();
-        for (int i = 0; i < maxSize; i++) {
-            if (activeDeckDraft != null && i < activeDeckDraft.size()) {
-                President president = activeDeckDraft.get(i);
-                ImageIcon icon = loadScaledIcon(president.getImageURL(), imageWidth, getCardImageHeight(imageWidth));
-                cardGrid.add(buildActiveDeckDraftCardButton(president, imageWidth, icon));
-            } else {
-                cardGrid.add(buildActiveDeckEmptySlotPanel(i + 1, imageWidth));
-            }
-        }
-
-        panel.add(cardGrid, BorderLayout.CENTER);
-        return panel;
-    }
-
-    private JPanel buildActiveDeckOwnedCollectionPanel(List<CardIconData> loadedOwnedCards, int columns) {
-        JPanel panel = new JPanel(new BorderLayout(8, 8));
-        panel.setOpaque(false);
-
-        JLabel title = new JLabel("Owned Collection - Click Image to Add/Remove", SwingConstants.CENTER);
-        title.setFont(new Font("Dialog", Font.BOLD, Math.max(15, (int) (18 * (cardSize / 275.0)))));
-        title.setForeground(new Color(20, 35, 65));
-        panel.add(title, BorderLayout.NORTH);
-
-        if (loadedOwnedCards == null || loadedOwnedCards.isEmpty()) {
-            panel.add(makeCenteredDisplayMessage("No owned cards yet. Open packs first."), BorderLayout.CENTER);
-            return panel;
-        }
-
-        JPanel cardGrid = new JPanel(new GridLayout(0, columns, 20, 20));
-        cardGrid.setBackground(new Color(255, 253, 245));
-        cardGrid.setBorder(new EmptyBorder(8, 8, 8, 8));
-
-        for (CardIconData cardData : loadedOwnedCards) {
-            cardGrid.add(buildActiveDeckCollectionCardButton(cardData));
-        }
-
-        panel.add(cardGrid, BorderLayout.CENTER);
-        return panel;
-    }
-
-    private String buildPresidentRatingToolTip(President president) {
-        if (president == null) {
-            return "";
-        }
-        return president.getName() + " | Avg: " + String.format("%.2f", president.getAv());
-    }
-
-    private JPanel buildActiveDeckDraftCardButton(President president, int imageWidth, ImageIcon icon) {
-        JPanel cardPanel = new JPanel(new BorderLayout(0, 4));
-        cardPanel.setOpaque(false);
-
-        JButton imageButton = buildCardImageButton(president, imageWidth, icon);
-        imageButton.setToolTipText(buildPresidentRatingToolTip(president));
-        imageButton.addActionListener(e -> removePresidentFromActiveDeckDraft(president));
-        cardPanel.add(imageButton, BorderLayout.CENTER);
-
-        JLabel actionLabel = new JLabel("Remove", SwingConstants.CENTER);
-        actionLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(11, (int) (13 * (cardSize / 275.0)))));
-        actionLabel.setForeground(new Color(110, 50, 45));
-        cardPanel.add(actionLabel, BorderLayout.SOUTH);
-
-        return cardPanel;
-    }
-
-    private JPanel buildActiveDeckCollectionCardButton(CardIconData cardData) {
-        President president = cardData.getPresident();
-        boolean inDraft = isPresidentInActiveDeckDraft(president);
-
-        JPanel cardPanel = new JPanel(new BorderLayout(0, 4));
-        cardPanel.setOpaque(false);
-        cardPanel.setBorder(BorderFactory.createLineBorder(
-                inDraft ? new Color(30, 95, 45) : new Color(180, 160, 120),
-                inDraft ? 3 : 1
-        ));
-
-        JButton imageButton = buildCardImageButton(president, cardData.getImageWidth(), cardData.getIcon());
-        imageButton.setToolTipText(buildPresidentRatingToolTip(president));
-        imageButton.addActionListener(e -> togglePresidentInActiveDeckDraft(president));
-        cardPanel.add(imageButton, BorderLayout.CENTER);
-
-        JLabel actionLabel = new JLabel(inDraft ? "In Deck" : "Add", SwingConstants.CENTER);
-        actionLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(11, (int) (13 * (cardSize / 275.0)))));
-        actionLabel.setForeground(inDraft ? new Color(30, 95, 45) : new Color(20, 35, 65));
-        cardPanel.add(actionLabel, BorderLayout.SOUTH);
-
-        return cardPanel;
-    }
-
-    private JButton buildCardImageButton(President president, int imageWidth, ImageIcon icon) {
-        int imageHeight = getCardImageHeight(imageWidth);
-        JButton imageButton = new JButton();
-        imageButton.setFocusPainted(false);
-        imageButton.setContentAreaFilled(false);
-        imageButton.setOpaque(false);
-        imageButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        imageButton.setPreferredSize(new Dimension(imageWidth + 2, imageHeight + 2));
-        imageButton.setBorder(BorderFactory.createLineBorder(new Color(120, 100, 70), 1));
-
-        if (icon != null) {
-            imageButton.setIcon(icon);
+        } else if (activeDeckEditMode) {
+            ensureActiveDeckDraftInitialized();
+            List<President> owned = campaign.getPlayer().getPresidentCollection();
+            owned.sort(PRESIDENT_RATING_ORDER);
+            deckEditor = new CampaignDeckEditor(deckArt, owned, activeDeckDraft, campaign.getActiveDeckMaxSize(),
+                    calculateDeckStrength(activeDeckDraft), this::displayActiveDeckCards, this::setAutoBestActiveDeckFromUI,
+                    this::autoBuildBestActiveDeckDraft, this::clearActiveDeckDraft, this::saveCustomActiveDeckDraft,
+                    this::addPresidentToActiveDeckDraft, this::removePresidentFromActiveDeckDraft, this::inspectWorkspaceCard);
+            displayPanel.add(deckEditor, BorderLayout.CENTER);
         } else {
-            imageButton.setText("<html><center>Image not found<br>" + escapeHtml(president.getName()) + "</center></html>");
-            imageButton.setFont(new Font("Dialog", Font.BOLD, Math.max(10, (int) (12 * (cardSize / 275.0)))));
+            deckEditor = null;
+            displayPanel.add(new CampaignActiveDeckView(deckArt, campaign.getActiveDeck(),
+                    campaign.getActiveDeckModeLabel(), campaign.getActiveDeckMaxSize(), campaign.getActiveDeckStrength(),
+                    this::displayActiveDeckEditorCards, card -> displayCollectionCardZoom(card, true,
+                            "Active Deck", this::displayActiveDeckCards)), BorderLayout.CENTER);
         }
-        return imageButton;
-    }
-
-    private JPanel buildActiveDeckEmptySlotPanel(int slotNumber, int imageWidth) {
-        JPanel panel = new JPanel(new BorderLayout());
-        panel.setOpaque(false);
-        panel.setPreferredSize(new Dimension(imageWidth + 4, getCardImageHeight(imageWidth) + 4));
-        panel.setBorder(BorderFactory.createDashedBorder(new Color(170, 150, 115), 3, 4));
-
-        JLabel label = new JLabel("<html><center>Empty Slot<br>" + slotNumber + "</center></html>", SwingConstants.CENTER);
-        label.setFont(new Font("Dialog", Font.BOLD, Math.max(12, (int) (14 * (cardSize / 275.0)))));
-        label.setForeground(new Color(110, 95, 70));
-        panel.add(label, BorderLayout.CENTER);
-        return panel;
+        updateDisplayPanel();
     }
 
     private void resetActiveDeckDraftFromCampaign() {
@@ -5933,14 +3700,6 @@ public class RunCampaignMode implements Runnable {
         return false;
     }
 
-    private void togglePresidentInActiveDeckDraft(President president) {
-        if (isPresidentInActiveDeckDraft(president)) {
-            removePresidentFromActiveDeckDraft(president);
-        } else {
-            addPresidentToActiveDeckDraft(president);
-        }
-    }
-
     private void addPresidentToActiveDeckDraft(President president) {
         if (president == null || campaign == null) {
             return;
@@ -5953,7 +3712,7 @@ public class RunCampaignMode implements Runnable {
             showShortDialog(
                     "Deck Full",
                     "Your custom Active Deck draft already has " + campaign.getActiveDeckMaxSize()
-                            + " Presidents. Remove someone first.",
+                            + " cards. Remove someone first.",
                     true
             );
             return;
@@ -5993,14 +3752,13 @@ public class RunCampaignMode implements Runnable {
             return;
         }
         OperationResult result = captureBooleanOutput(() -> campaign.setActiveDeckAutoMode());
-        appendLog(result.output);
         refreshDashboard();
         resetActiveDeckDraftFromCampaign();
         refreshActiveDeckCards();
         showShortDialog(
                 result.success ? "Auto-Best Enabled" : "Deck Save Failed",
                 result.success
-                        ? "Quick matches will use your best 10 owned Presidents automatically."
+                        ? "Quick matches will use your best 10 owned cards automatically."
                         : "Could not save Auto-Best deck mode.",
                 !result.success
         );
@@ -6015,7 +3773,7 @@ public class RunCampaignMode implements Runnable {
             showShortDialog(
                     "Custom Deck Incomplete",
                     "A custom Active Deck needs exactly " + campaign.getActiveDeckMaxSize()
-                            + " Presidents. Current draft: " + activeDeckDraft.size()
+                            + " cards. Current draft: " + activeDeckDraft.size()
                             + "/" + campaign.getActiveDeckMaxSize() + ".",
                     true
             );
@@ -6024,7 +3782,6 @@ public class RunCampaignMode implements Runnable {
 
         final List<President> savedDraft = new ArrayList<President>(activeDeckDraft);
         OperationResult result = captureBooleanOutput(() -> campaign.setCustomActiveDeck(savedDraft));
-        appendLog(result.output);
         refreshDashboard();
         resetActiveDeckDraftFromCampaign();
         refreshActiveDeckCards();
@@ -6043,8 +3800,11 @@ public class RunCampaignMode implements Runnable {
         }
 
         List<President> sortedDeck = new ArrayList<President>(deck);
-        Collections.sort(sortedDeck, presidentAverageComparator());
+        Collections.sort(sortedDeck, PRESIDENT_RATING_ORDER);
+        return calculateSortedDeckStrength(sortedDeck);
+    }
 
+    private double calculateSortedDeckStrength(List<President> sortedDeck) {
         int topCount = Math.min(5, sortedDeck.size());
         double topFiveTotal = 0.0;
         for (int i = 0; i < topCount; i++) {
@@ -6063,33 +3823,10 @@ public class RunCampaignMode implements Runnable {
         return (0.30 * topFiveAverage) + (0.70 * fullAverage);
     }
 
-    private int getActiveDeckManagerSelectedCardImageWidth() {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(900, frameWidth - 160);
-        int widthFromScreen = (availableWidth - 4 * 18 - 36) / 5;
-        int widthFromScale = (int) (176 * (cardSize / 275.0));
-        return Math.max(126, Math.min(widthFromScreen, Math.max(162, widthFromScale)));
-    }
-
-    private int getActiveDeckManagerCollectionCardImageWidth() {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(700, frameWidth - 120);
-        int widthFromScreen = (availableWidth - 5 * 20 - 36) / 6;
-        int widthFromScale = (int) (205 * (cardSize / 275.0));
-        return Math.max(145, Math.min(widthFromScreen, Math.max(195, widthFromScale)));
-    }
-
-    private int getActiveDeckManagerCollectionColumnCount(int imageWidth) {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(700, frameWidth - 120);
-        int columns = availableWidth / Math.max(1, imageWidth + 24);
-        return Math.max(3, Math.min(6, columns));
-    }
-
     private JLabel makeCenteredDisplayMessage(String message) {
         JLabel label = new JLabel("", SwingConstants.CENTER);
         setCenteredDisplayMessage(label, message);
-        label.setFont(new Font("Dialog", Font.BOLD, Math.max(18, (int) (22 * (cardSize / 275.0)))));
+        label.setFont(GameFonts.font(Font.BOLD, Math.max(18, (int) (22 * (cardSize / 275.0)))));
         label.setForeground(new Color(90, 80, 65));
         return label;
     }
@@ -6102,227 +3839,96 @@ public class RunCampaignMode implements Runnable {
         label.setText("<html><center>" + safeMessage + "</center></html>");
     }
 
-    private String buildLoadingImagesMessage(String label, int loaded, int total) {
-        int safeTotal = Math.max(0, total);
-        int safeLoaded = Math.max(0, Math.min(loaded, safeTotal));
-        int pct = safeTotal == 0 ? 100 : (int) Math.round(safeLoaded * 100.0 / safeTotal);
-        return label + "... " + safeLoaded + "/" + safeTotal + " (" + pct + "%)";
+    private boolean isCollectionCardFavorite(President president) {
+        return campaign != null && president != null && campaign.isCardFavorite(president);
     }
 
-    private int getCardImageHeight(int imageWidth) {
-        return (int) Math.round(1.32713755 * imageWidth);
-    }
-
-    private int getLargeCardImageWidth() {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(900, frameWidth - 120);
-
-        // Active deck is 5 columns. Use the available width, but cap it so the
-        // cards are big without becoming cartoonishly huge on ultrawide screens.
-        int widthFromScreen = (availableWidth - 4 * 18 - 28) / 5;
-        int widthFromScale = (int) (238 * (cardSize / 275.0));
-        return Math.max(168, Math.min(widthFromScreen, Math.max(236, widthFromScale)));
-    }
-
-    private int getCollectionCardImageWidth() {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(700, frameWidth - 120);
-
-        // Collection is capped at 6 columns so cards stay large enough to read.
-        // Use the screen width as a soft cap, then scale with the same global
-        // cardSize factor used elsewhere.
-        int widthFromScreen = (availableWidth - 5 * 20 - 36) / 6;
-        int widthFromScale = (int) (225 * (cardSize / 275.0));
-        return Math.max(155, Math.min(widthFromScreen, Math.max(215, widthFromScale)));
-    }
-
-    private int getPackResultCardImageWidth() {
-        int widthFromScale = (int) (185 * (cardSize / 275.0));
-        return Math.max(135, Math.min(225, widthFromScale));
-    }
-
-    private int getPackResultColumnCount(int imageWidth, int cardCount) {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(700, frameWidth - 120);
-        int columns = availableWidth / Math.max(1, imageWidth + 24);
-        columns = Math.max(1, Math.min(5, columns));
-        return Math.max(1, Math.min(cardCount, columns));
-    }
-
-    private int getCollectionColumnCount(int imageWidth) {
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int availableWidth = Math.max(700, frameWidth - 120);
-        int columns = availableWidth / Math.max(1, imageWidth + 24);
-        return Math.max(3, Math.min(6, columns));
-    }
-
-    private JPanel buildPresidentCardPanel(President president, int imageWidth) {
-        return buildPresidentCardPanel(president, imageWidth, null, true);
-    }
-
-    private JPanel buildPresidentCardPanel(President president, int imageWidth, ImageIcon preloadedIcon) {
-        return buildPresidentCardPanel(president, imageWidth, preloadedIcon, true);
-    }
-
-    private JPanel buildPresidentCardPanel(
-            President president, int imageWidth, ImageIcon preloadedIcon, boolean owned
-    ) {
-        JPanel cardPanel = new JPanel(new BorderLayout(0, 4));
-        cardPanel.setOpaque(false);
-
-        int imageHeight = getCardImageHeight(imageWidth);
-
-        JLabel imageLabel = new JLabel();
-        imageLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        imageLabel.setVerticalAlignment(SwingConstants.CENTER);
-        imageLabel.setToolTipText((owned ? "" : "Missing | ")
-                + president.getName() + " | Avg: " + String.format("%.2f", president.getAv()));
-
-        ImageIcon presidentIcon = preloadedIcon;
-        if (presidentIcon == null) {
-            presidentIcon = owned
-                    ? loadScaledIcon(president.getImageURL(), imageWidth, imageHeight)
-                    : loadMissingScaledIcon(president.getImageURL(), imageWidth, imageHeight);
-        }
-
-        if (presidentIcon != null) {
-            imageLabel.setIcon(presidentIcon);
-            if (!owned) {
-                imageLabel.setBorder(BorderFactory.createLineBorder(new Color(115, 115, 115), 2));
-            }
-        } else {
-            imageLabel.setText("<html><center>Image not found<br>" + escapeHtml(president.getName()) + "</center></html>");
-            imageLabel.setPreferredSize(new Dimension(imageWidth, imageHeight));
-            imageLabel.setBorder(BorderFactory.createLineBorder(
-                    owned ? new Color(120, 100, 70) : new Color(115, 115, 115), 1
-            ));
-            imageLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(10, (int) (12 * (cardSize / 275.0)))));
-        }
-
-        addCollectionCardZoomListener(imageLabel, president, owned);
-        cardPanel.add(imageLabel, BorderLayout.CENTER);
-        if (!owned) {
-            JLabel missingLabel = new JLabel("Missing", SwingConstants.CENTER);
-            missingLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(11, (int) (13 * (cardSize / 275.0)))));
-            missingLabel.setForeground(new Color(95, 95, 95));
-            cardPanel.add(missingLabel, BorderLayout.SOUTH);
-        }
-        return cardPanel;
-    }
-
-    private void addCollectionCardZoomListener(JLabel imageLabel, President president, boolean owned) {
-        if (imageLabel == null || president == null) {
+    private void setCollectionCardFavorite(President president, boolean favorite, String tab, Runnable back) {
+        if (campaign == null || campaign.getPlayer() == null || president == null
+                || !campaign.getPlayer().ownsPresident(president)) {
+            showShortDialog(
+                    "Favorites",
+                    "Only cards currently in your collection can be favorited.",
+                    true
+            );
             return;
         }
 
-        imageLabel.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        imageLabel.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                if (SwingUtilities.isRightMouseButton(e) && showingCollectionCards) {
-                    displayCollectionCardZoom(president, owned);
-                }
-            }
+        if (!campaign.setCardFavorite(president, favorite)) {
+            showShortDialog(
+                    "Favorites",
+                    "The favorite status could not be changed for "
+                            + president.getName() + ".",
+                    true
+            );
+            return;
+        }
+
+        OperationResult saveResult = captureBooleanOutput(() -> campaign.saveCampaign());
+        if (!saveResult.success) {
+            showShortDialog(
+                    "Favorite Save Failed",
+                    "The card was updated in memory, but the campaign could not be saved.\n\n"
+                            + safeDialogText(saveResult.output, "Unknown save error."),
+                    true
+            );
+        }
+
+        displayCollectionCardZoom(president, true, tab, back);
+    }
+
+    /** Reattach the same workspace so inspecting a card leaves its draft, filters and viewport intact. */
+    private void inspectWorkspaceCard(President card) {
+        Component workspace = displayPanel.getComponent(0);
+        String title = displayTitleLabel.getText();
+        boolean editingDeck = workspace == deckEditor;
+        java.awt.Point scroll = displayScrollPane.getViewport().getViewPosition();
+        displayCollectionCardZoom(card, campaign.getPlayer().ownsPresident(card), editingDeck ? "Active Deck" : null, () -> {
+            displayPanel.removeAll();
+            displayPanel.add(workspace, BorderLayout.CENTER);
+            displayTitleLabel.setText(title);
+            showingActiveDeckCards = editingDeck;
+            updateDisplayPanel();
+            SwingUtilities.invokeLater(() -> {
+                if (workspace.getParent() == displayPanel) displayScrollPane.getViewport().setViewPosition(scroll);
+            });
         });
     }
 
     private void displayCollectionCardZoom(President president, boolean owned) {
-        if (displayPanel == null || president == null) {
+        displayCollectionCardZoom(president, owned, "Collection", this::displayCollectionCards);
+    }
+
+    private void displayCollectionCardZoom(President president, boolean owned, String tab, Runnable back) {
+        if (displayPanel == null || president == null || campaign == null || campaign.getPlayer() == null) {
             return;
         }
 
         cancelCollectionLoadWorker();
         showingActiveDeckCards = false;
-        showingCollectionCards = true;
+        showingCollectionCards = false;
+        if (tab != null) showRosterHeader(tab);
         displayTitleLabel.setText("Card Detail - " + president.getName());
 
+        CampaignCardRecord record = campaign.getCardRecord(president);
+        boolean favorite = owned && isCollectionCardFavorite(president);
+        int duplicates = owned ? campaign.getPlayer().getDuplicateCount(president) : 0;
+        String acquiredOn = record == null ? "" : formatCardRecordDate(record.getFirstAcquiredEpochMillis());
         displayPanel.removeAll();
         displayPanel.setLayout(new BorderLayout());
-        displayPanel.setBackground(new Color(255, 253, 245));
-
-        JPanel wrapper = new JPanel(new BorderLayout(12, 12));
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(10, 14, 12, 14));
-        wrapper.add(buildRosterTabPanel("Collection"), BorderLayout.NORTH);
-
-        JPanel topPanel = new JPanel(new BorderLayout(8, 8));
-        topPanel.setOpaque(false);
-
-        JLabel titleLabel = new JLabel(
-                "<html><center><b>" + escapeHtml(president.getName()) + "</b><br>"
-                        + (owned ? "Owned Card" : "Missing Card")
-                        + "</center></html>",
-                SwingConstants.CENTER
-        );
-        titleLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(18, (int) (22 * (cardSize / 275.0)))));
-        titleLabel.setForeground(new Color(20, 35, 65));
-        topPanel.add(titleLabel, BorderLayout.CENTER);
-
-        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
-        buttonPanel.setOpaque(false);
-        JButton backButton = makeDashboardButton("Back");
-        backButton.addActionListener(e -> displayCollectionCards());
-        buttonPanel.add(backButton);
-        topPanel.add(buttonPanel, BorderLayout.EAST);
-
-        wrapper.add(topPanel, BorderLayout.NORTH);
-
-        JPanel detailPanel = new JPanel(new BorderLayout(18, 18));
-        detailPanel.setOpaque(false);
-        detailPanel.setBorder(new EmptyBorder(8, 24, 24, 24));
-
-        int imageWidth = getZoomCardImageWidth();
-        int imageHeight = getCardImageHeight(imageWidth);
-        ImageIcon icon = owned
-                ? loadScaledIcon(president.getImageURL(), imageWidth, imageHeight)
-                : loadMissingScaledIcon(president.getImageURL(), imageWidth, imageHeight);
-
-        JLabel imageLabel = new JLabel();
-        imageLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        imageLabel.setVerticalAlignment(SwingConstants.CENTER);
-        if (icon != null) {
-            imageLabel.setIcon(icon);
-        } else {
-            imageLabel.setText("<html><center>Image not found<br>" + escapeHtml(president.getName()) + "</center></html>");
-            imageLabel.setPreferredSize(new Dimension(imageWidth, imageHeight));
-            imageLabel.setBorder(BorderFactory.createLineBorder(new Color(120, 100, 70), 1));
-            imageLabel.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        }
-        detailPanel.add(imageLabel, BorderLayout.WEST);
-
-        JTextArea details = new JTextArea(buildCardDetailText(president, owned));
-        details.setEditable(false);
-        details.setLineWrap(true);
-        details.setWrapStyleWord(true);
-        details.setOpaque(false);
-        details.setFont(new Font("Dialog", Font.PLAIN, Math.max(16, (int) (18 * (cardSize / 275.0)))));
-        details.setForeground(new Color(45, 45, 45));
-        details.setBorder(new EmptyBorder(4, 8, 4, 8));
-        detailPanel.add(details, BorderLayout.CENTER);
-
-        wrapper.add(detailPanel, BorderLayout.CENTER);
-        displayPanel.add(wrapper, BorderLayout.NORTH);
+        displayPanel.add(new CampaignCardDetailView(detailArt, imageCache, president, record, owned,
+                favorite, duplicates, acquiredOn, campaign.getTotalPlayTimeMillis(),
+                () -> setCollectionCardFavorite(president, !favorite, tab, back), back), BorderLayout.CENTER);
         updateDisplayPanel();
     }
 
-    private String buildCardDetailText(President president, boolean owned) {
-        StringBuilder text = new StringBuilder();
-        text.append(owned ? "Owned" : "Missing").append("\n\n");
-        text.append("Average: ").append(String.format("%.2f", president.getAv())).append("\n");
-        text.append("Value: ").append(String.format("%.0f", president.getValue())).append(" PC").append("\n\n");
-        text.append("EXP: ").append(president.getExp()).append("    ");
-        text.append("INF: ").append(president.getInfl()).append("\n");
-        text.append("POL: ").append(president.getPol()).append("    ");
-        text.append("NAM: ").append(president.getNam()).append("\n\n");
-        text.append("Region: ").append(blankToDash(president.getRegion())).append("\n");
-        text.append("Era: ").append(blankToDash(president.getEra())).append("\n");
-        text.append("Party: ").append(blankToDash(president.getParty())).append("\n");
-        text.append("State: ").append(blankToDash(president.getState())).append("\n");
-        text.append("Ideology: ").append(blankToDash(president.getIdeology())).append("\n");
-        text.append("Marquee: ").append(blankToDash(president.getMarquee())).append("\n\n");
-        text.append("Tags: ").append(buildTagsText(president)).append("\n\n");
-        text.append(president.getCardInfo());
-        return text.toString();
+    private String formatCardRecordDate(long epochMillis) {
+        if (epochMillis < 0L) {
+            return "Unknown";
+        }
+        java.text.SimpleDateFormat formatter =
+                new java.text.SimpleDateFormat("MMM d, yyyy 'at' h:mm a");
+        return formatter.format(new java.util.Date(epochMillis));
     }
 
     private String blankToDash(String text) {
@@ -6339,16 +3945,16 @@ public class RunCampaignMode implements Runnable {
         return String.join(", ", president.getTags());
     }
 
-    private int getZoomCardImageWidth() {
-        int frameHeight = frame == null ? 900 : frame.getHeight();
-        int frameWidth = frame == null ? 1600 : frame.getWidth();
-        int heightBasedWidth = (int) ((Math.max(500, frameHeight - 260)) / 1.32713755);
-        int widthBasedWidth = Math.max(260, (frameWidth - 260) / 3);
-        int widthFromScale = (int) (360 * (cardSize / 275.0));
-        return Math.max(260, Math.min(Math.min(heightBasedWidth, widthBasedWidth), Math.max(330, widthFromScale)));
-    }
-
     private void updateDisplayPanel() {
+        // The spine replaces roster titles. Duplicate Inventory keeps its live count.
+        String title = displayTitleLabel.getText();
+        boolean rosterCaption = !collectionSpine.isVisible()
+                || title.startsWith("Duplicate Inventory -");
+        updateNavigationAvailability();
+        displayTitleLabel.setVisible(rosterCaption && !showingMenu(QuickPlayMenu.class) && !showingMenu(LeagueMenu.class)
+                && !showingMenu(TournamentMenu.class) && !showingMenu(TournamentProgramPanel.class)
+                && !showingMenu(CampaignFinishReview.class) && !showingMenu(CampaignSetsPanel.class)
+                && !showingMenu(CampaignStorePanel.class) && !showingMenu(CampaignNewspaper.class));
         displayPanel.revalidate();
         displayPanel.repaint();
         if (displayScrollPane != null) {
@@ -6368,13 +3974,52 @@ public class RunCampaignMode implements Runnable {
 
     private void saveCampaignFromUI() {
         OperationResult result = captureBooleanOutput(() -> campaign.saveCampaign());
-        appendLog(result.output);
         refreshDashboard();
-        showShortDialog(result.success ? "Campaign Saved" : "Save Failed",
+        showShortDialog(MatchedWalnutArt.SAVE_LOAD,
                 result.output == null || result.output.trim().isEmpty()
                         ? "Campaign saved."
                         : result.output.trim(),
                 !result.success);
+    }
+
+    private void exportCampaignBackupFromUI() {
+        if (campaign == null || campaign.getPlayer() == null) {
+            return;
+        }
+
+        // First commit the current in-memory state through the safe-save path.
+        OperationResult saveResult = captureBooleanOutput(() -> campaign.saveCampaign());
+        if (!saveResult.success) {
+            showShortDialog(
+                    "Backup Failed",
+                    "The campaign could not be saved, so no backup was exported.\n\n"
+                            + safeDialogText(saveResult.output, "Unknown save error."),
+                    true
+            );
+            return;
+        }
+
+        OperationResult backupResult = captureBooleanOutput(
+                () -> campaign.exportActiveSaveBackup()
+        );
+        refreshDashboard();
+        showShortDialog(
+                MatchedWalnutArt.SAVE_LOAD,
+                safeDialogText(
+                        backupResult.output,
+                        backupResult.success
+                                ? "Campaign backup exported."
+                                : "The backup could not be exported."
+                ),
+                !backupResult.success
+        );
+    }
+
+    private String safeDialogText(String text, String fallback) {
+        if (text == null || text.trim().isEmpty()) {
+            return fallback == null ? "" : fallback;
+        }
+        return text.trim();
     }
 
     private void changeCampaignPlayerNameFromUI() {
@@ -6383,9 +4028,8 @@ public class RunCampaignMode implements Runnable {
         }
 
         String currentName = campaign.getPlayer().getName();
-        String newName = CustomDialog.showInputDialog(
-                frame,
-                "Current campaign name: " + currentName + "\n\nEnter the new campaign name:",
+        String newName = promptForCampaignName(
+                "Current campaign manager: " + currentName + "\n\nEnter the new campaign manager:",
                 "files/settingstitle.PNG"
         );
 
@@ -6394,160 +4038,178 @@ public class RunCampaignMode implements Runnable {
         }
         newName = newName.trim();
         if (newName.isEmpty()) {
-            showShortDialog("Name Not Changed", "Campaign name cannot be blank.", true);
+            showShortDialog("Campaign Manager Not Changed", "Campaign manager cannot be blank.", true);
             return;
         }
 
         campaign.getPlayer().setName(newName);
         OperationResult result = captureBooleanOutput(() -> campaign.saveCampaign());
-        appendLog(result.output);
         refreshDashboard();
         showShortDialog(
-                result.success ? "Name Changed" : "Name Changed, Save Failed",
+                result.success ? "Campaign Manager Changed" : "Campaign Manager Changed, Save Failed",
                 result.success
-                        ? "Campaign name changed to " + newName + "."
-                        : "Campaign name changed to " + newName + ", but the save failed.",
+                        ? "Campaign manager changed to " + newName + "."
+                        : "Campaign manager changed to " + newName + ", but the save failed.",
                 !result.success
         );
     }
 
-    private void restartCampaignFromUI() {
-        int confirm = showChoiceDialog(
-                "Restarting will permanently overwrite your current Campaign Mode save.\n\nAre you absolutely sure?",
-                "files/settingstitle.PNG",
-                new String[] { "Yes, Restart", "No" },
-                "settings",
-                1.0,
-                1.2
-        );
-        if (confirm != 0) {
-            return;
-        }
-
-        boolean started = startNewCampaignFromDialog();
-        if (started) {
-            refreshDashboard();
-            displayActiveDeckCards();
-        }
-    }
-
     private void confirmSaveAndQuit() {
-        if (navigationHost != null) {
-            confirmEmbeddedSaveAndQuit();
+        if (namingSlot != 0 && !returnToCampaignAfterNaming) {
+            returnToMainHomeScreen();
             return;
         }
-
+        if (campaign != null && campaign.hasUnsettledResult()) {
+            showShortDialog("Save match result", "Retry saving the completed match before leaving Campaign Mode.", true);
+            return;
+        }
         int choice = showChoiceDialog(
-                "What would you like to do?",
-                "files/settingstitle.PNG",
-                new String[] { "Save", "Change Name", "Load Campaign", "Save and Quit", getSimTestMenuLabel(), "Restart Campaign", "Cancel" },
-                "settings",
-                1.0,
-                1.85
-        );
-
-        if (choice == 6 || choice == -1) {
-            return;
-        }
-
-        if (choice == 0) {
-            saveCampaignFromUI();
-            return;
-        }
-
-        if (choice == 1) {
-            changeCampaignPlayerNameFromUI();
-            return;
-        }
-
-        if (choice == 2) {
-            loadCampaignFromMenu();
-            return;
-        }
-
-        if (choice == 4) {
-            toggleSimTestModeFromMenu();
-            return;
-        }
-
-        if (choice == 5) {
-            restartCampaignFromUI();
-            return;
-        }
-
-        if (choice == 3) {
-            if (!saveCampaignBeforeNavigation()) {
-                return;
-            }
-        }
-
-        if (ownsFrame && frame != null) {
-            frame.dispose();
-        }
-    }
-
-    private void confirmEmbeddedSaveAndQuit() {
-        int choice = showChoiceDialog(
-                "Campaign Mode Menu",
+                "Campaign Options",
                 "files/settingstitle.PNG",
                 new String[] {
-                        "Save",
-                        "Change Name",
-                        "Return Home",
-                        "Save + Quit",
+                        "Save / Load",
+                        "Audio",
                         getSimTestMenuLabel(),
-                        "Load Campaign",
-                        "Restart",
-                        "Cancel"
+                        "Return to Main Menu",
+                        "Save & Quit",
+                        "Resume Campaign"
                 },
                 "settings",
                 1.0,
-                1.75
+                1.60
         );
 
-        if (choice == 7 || choice == -1) {
-            return;
-        }
-
         if (choice == 0) {
-            saveCampaignFromUI();
-            return;
-        }
-
-        if (choice == 1) {
-            changeCampaignPlayerNameFromUI();
-            return;
-        }
-
-        if (choice == 4) {
+            showCampaignSaveMenu();
+        } else if (choice == 1) {
+            GameAudioManager.showAudioSettingsDialog(
+                    frame, PREFIX + "files/settingstitle.PNG"
+            );
+        } else if (choice == 2) {
             toggleSimTestModeFromMenu();
-            return;
-        }
-
-        if (choice == 5) {
-            loadCampaignFromMenu();
-            return;
-        }
-
-        if (choice == 6) {
-            restartCampaignFromUI();
-            return;
-        }
-
-        // Return Home and Quit both save first by design.
-        if (choice == 2 || choice == 3) {
-            if (!saveCampaignBeforeNavigation()) {
-                return;
-            }
-        }
-
-        if (choice == 2) {
-            returnToMainHomeScreen();
         } else if (choice == 3) {
+            confirmReturnToMainMenu();
+        } else if (choice == 4) {
+            confirmSaveAndExitApplication();
+        }
+        // Choice 5, X, and Escape all resume the campaign.
+    }
+
+    private void confirmSaveAndExitApplication() {
+        int choice = showChoiceDialog(
+                "Are you sure you want to exit Campaign Clash?\n\n"
+                        + "Your current campaign will be saved before the game closes.",
+                "files/settingstitle.PNG",
+                new String[] { "Save & Quit", "Cancel" },
+                "settings",
+                0.95,
+                1.20
+        );
+
+        if (choice != 0) {
+            return;
+        }
+
+        if (saveCampaignBeforeNavigation()) {
             exitFullApplication();
         }
     }
 
+    private void showCampaignSaveMenu() {
+        while (true) {
+            int choice = showChoiceDialog(
+                    "Campaign Save Management",
+                    MatchedWalnutArt.SAVE_LOAD,
+                    new String[] {
+                            "Save Now",
+                            "Load Campaign",
+                            "Export Backup",
+                            "Change Campaign Manager",
+                            "Delete Campaign",
+                            "New Campaign",
+                            "Back"
+                    },
+                    "settings",
+                    1.05,
+                    1.55
+            );
+
+            if (choice == 0) {
+                saveCampaignFromUI();
+            } else if (choice == 1) {
+                loadCampaignFromMenu();
+                return;
+            } else if (choice == 2) {
+                exportCampaignBackupFromUI();
+            } else if (choice == 3) {
+                changeCampaignPlayerNameFromUI();
+            } else if (choice == 4) {
+                if (deleteCurrentCampaignFromUI()) {
+                    return;
+                }
+            } else if (choice == 5) {
+                if (saveCampaignBeforeNavigation() && showStartNewCampaignSlotDialog()) {
+                    displayInitialCampaignDashboard();
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+    }
+
+    private boolean deleteCurrentCampaignFromUI() {
+        if (campaign == null || campaign.getPlayer() == null) {
+            return false;
+        }
+
+        final int activeSlot = campaign.getActiveSaveSlot();
+        String campaignName = campaign.getPlayer().getName();
+        int confirm = showChoiceDialog(
+                "Delete " + campaignName + " from Save Slot " + activeSlot + "?\n\n"
+                        + "This permanently deletes the campaign save, collection, trophies, "
+                        + "League history, all other saved progress, and the slot's automatic rollback "
+                        + "backup. Manually exported backups are left untouched.",
+                MatchedWalnutArt.CONFIRM,
+                new String[] { "Delete Campaign", "Cancel" },
+                "error",
+                1.05,
+                1.45
+        );
+
+        if (confirm != 0) {
+            return false;
+        }
+
+        return deleteConfirmedSlot(activeSlot, true);
+    }
+
+    private boolean deleteConfirmedSlot(int slot, boolean leaveCampaign) {
+        OperationResult result = captureBooleanOutput(() -> campaign.deleteSaveSlot(slot));
+        String message = result.success
+                ? "Save Slot " + slot + " deleted." + (leaveCampaign ? " Returning to the main menu." : "")
+                : "Could not delete Save Slot " + slot + ".";
+        showShortDialog(MatchedWalnutArt.SAVE_LOAD, message, !result.success);
+        if (result.success && leaveCampaign) returnToMainHomeScreen();
+        return result.success;
+    }
+
+    private void confirmReturnToMainMenu() {
+        int choice = showChoiceDialog(
+                "Return to the Campaign Clash main menu?",
+                "files/settingstitle.PNG",
+                new String[] { "Save and Return", "Cancel" },
+                "settings",
+                0.95,
+                1.15
+        );
+
+        if (choice == 0) {
+            if (saveCampaignBeforeNavigation()) {
+                returnToMainHomeScreen();
+            }
+        }
+    }
 
     private void loadCampaignFromMenu() {
         if (!saveCampaignBeforeNavigation()) {
@@ -6557,20 +4219,22 @@ public class RunCampaignMode implements Runnable {
         boolean loaded = showLoadCampaignDialog(false);
         if (loaded) {
             refreshDashboard();
-            displayActiveDeckCards();
+            // Existing saves open on the Active Deck, while a newly created save
+            // must preserve the guided starter-pack reveal prepared by
+            // startNewCampaignFromDialog().
+            displayInitialCampaignDashboard();
         }
     }
 
     private boolean saveCampaignBeforeNavigation() {
         OperationResult result = captureBooleanOutput(() -> campaign.saveCampaign());
-        appendLog(result.output);
         if (result.success) {
             return true;
         }
 
         int continueAnyway = showChoiceDialog(
                 "Save failed. Continue anyway?",
-                "files/errortitle.PNG",
+                MatchedWalnutArt.CONFIRM,
                 new String[] { "Yes", "No" },
                 "error",
                 0.85,
@@ -6583,7 +4247,7 @@ public class RunCampaignMode implements Runnable {
         String destination = returningHome ? "return to the Campaign Clash home screen" : "quit the game";
         int confirm = showChoiceDialog(
                 "Continue without saving and " + destination + "?",
-                "files/settingstitle.PNG",
+                MatchedWalnutArt.CONFIRM,
                 new String[] { "Yes", "No" },
                 "settings",
                 0.9,
@@ -6593,6 +4257,7 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void returnToMainHomeScreen() {
+        leaveRosterScreen();
         stopPlayTimeUiTimer(true);
         if (navigationHost != null) {
             navigationHost.showMainHomeScreen();
@@ -6604,6 +4269,7 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void exitFullApplication() {
+        leaveRosterScreen();
         stopPlayTimeUiTimer(true);
         if (navigationHost != null) {
             navigationHost.exitApplication();
@@ -6638,24 +4304,16 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void refreshPlayTimeLabel() {
-        if (activeDeckLabel == null) {
-            return;
+        if (bulletin != null) {
+            bulletin.setPlayTime(campaign == null || campaign.getPlayer() == null
+                    ? "" : campaign.getFormattedPlayTime());
         }
-        if (campaign == null || campaign.getPlayer() == null) {
-            activeDeckLabel.setText("Time Played: ");
-            return;
-        }
-        activeDeckLabel.setText("Time Played: " + campaign.getFormattedPlayTime());
     }
 
     private void refreshDashboard() {
+        refreshObjectiveBadge();
         if (campaign == null || campaign.getPlayer() == null) {
-            nameLabel.setText("Name: ");
-            pcLabel.setText("Political Capital: ");
-            recordLabel.setText("Record: ");
-            collectionLabel.setText("Collection: ");
-            activeDeckLabel.setText("Time Played: ");
-            deckStrengthLabel.setText("Active Deck Strength: ");
+            bulletin.clearStats();
             return;
         }
 
@@ -6664,52 +4322,17 @@ public class RunCampaignMode implements Runnable {
         int ownedPresidents = player.getCollectionSize();
         double completionPct = totalPresidents == 0 ? 0.0 : ownedPresidents * 100.0 / totalPresidents;
 
-        nameLabel.setText("Name: " + player.getName());
-        pcLabel.setText("Political Capital: " + CampaignMode.formatPC(player.getPC()));
-        recordLabel.setText("Record: " + player.getRecordSummary());
-        collectionLabel.setText("Collection: " + ownedPresidents + "/" + totalPresidents
-                + " (" + String.format("%.1f", completionPct) + "%)");
+        String collection = ownedPresidents + "/" + totalPresidents
+                + " (" + String.format("%.1f", completionPct) + "%)";
+        bulletin.showStats(player.getName(), player.getRecordSummary(),
+                String.format("%.2f", campaign.getActiveDeckStrength()), player.getPC(), collection);
         refreshPlayTimeLabel();
-        deckStrengthLabel.setText("Active Deck Strength: "
-                + String.format("%.2f", campaign.getActiveDeckStrength()));
 
         if (showingActiveDeckCards) {
             refreshActiveDeckCards();
         } else if (showingCollectionCards) {
             refreshCollectionCards();
         }
-    }
-
-    private String buildStatusText() {
-        if (campaign == null || campaign.getPlayer() == null) {
-            return "No campaign loaded.";
-        }
-
-        CampaignPlayer player = campaign.getPlayer();
-        int totalPresidents = campaign.getTotalPresidentCount();
-        int ownedPresidents = player.getCollectionSize();
-        double completionPct = totalPresidents == 0 ? 0.0 : ownedPresidents * 100.0 / totalPresidents;
-
-        return "Status\n"
-                + "------------------------------\n"
-                + "Name: " + player.getName() + "\n"
-                + "Political Capital: " + CampaignMode.formatPC(player.getPC()) + "\n"
-                + "Record: " + player.getRecordSummary() + "\n"
-                + "Time Played: " + campaign.getFormattedPlayTime() + "\n"
-                + "Presidents owned: " + ownedPresidents + "/" + totalPresidents
-                + " (" + String.format("%.1f", completionPct) + "%)\n"
-                + "Active Deck: " + campaign.getActiveDeckModeLabel() + " " + campaign.getActiveDeckSize() + "/"
-                + campaign.getActiveDeckMaxSize() + "\n"
-                + "Active Deck Strength: "
-                + String.format("%.2f", campaign.getActiveDeckStrength()) + "\n"
-                + "Easy rewards: " + CampaignMode.formatPC(campaign.getEasyWinRewardPC())
-                + " win / " + CampaignMode.formatPC(campaign.getEasyLossRewardPC()) + " loss\n"
-                + "Medium rewards: " + CampaignMode.formatPC(campaign.getMediumWinRewardPC())
-                + " win / " + CampaignMode.formatPC(campaign.getMediumLossRewardPC()) + " loss\n"
-                + "Hard rewards: " + CampaignMode.formatPC(campaign.getHardWinRewardPC())
-                + " win / " + CampaignMode.formatPC(campaign.getHardLossRewardPC()) + " loss\n"
-                + "Active Save Slot: " + campaign.getActiveSaveSlot()
-                + " (" + campaign.getActiveSaveFilePath() + ")";
     }
 
     /**
@@ -6723,11 +4346,8 @@ public class RunCampaignMode implements Runnable {
                 Math.max(520, (int) (600 * (cardSize / 275.0))));
         dialog.setLocationRelativeTo(frame);
 
-        JTextArea textArea = new JTextArea(text == null || text.isEmpty() ? "(No output)" : text);
-        textArea.setEditable(false);
-        textArea.setLineWrap(true);
-        textArea.setWrapStyleWord(true);
-        textArea.setFont(new Font("Monospaced", Font.PLAIN, Math.max(13, (int) (14 * (cardSize / 275.0)))));
+        Font font = GameFonts.font(Font.PLAIN, Math.max(13, (int) (14 * (cardSize / 275.0))));
+        JTextPane textArea = PoliticalCapitalDisplay.receipt(text == null || text.isEmpty() ? "(No output)" : text, font);
         textArea.setBackground(new Color(255, 253, 245));
         textArea.setBorder(new EmptyBorder(10, 10, 10, 10));
 
@@ -6735,7 +4355,7 @@ public class RunCampaignMode implements Runnable {
         scrollPane.setBorder(BorderFactory.createLineBorder(new Color(180, 160, 120), 2));
         dialog.add(scrollPane, BorderLayout.CENTER);
 
-        JButton okButton = makeDialogCloseButton("Ok");
+        JButton okButton = MatchedWalnutArt.action("Ok", 130, 42);
         okButton.addActionListener(e -> dialog.dispose());
         JPanel buttonPanel = new JPanel();
         buttonPanel.setBackground(new Color(244, 239, 225));
@@ -6746,19 +4366,78 @@ public class RunCampaignMode implements Runnable {
         dialog.setVisible(true);
     }
 
-    private JButton makeDialogCloseButton(String text) {
-        JButton button = new JButton(text);
-        button.setFocusPainted(false);
-        button.setFont(new Font("Dialog", Font.BOLD, Math.max(14, (int) (16 * (cardSize / 275.0)))));
-        button.setPreferredSize(new Dimension(130, 42));
-        return button;
+    private static String slotSummaryHtml(CampaignMode.SaveSlotSummary summary, boolean detailed) {
+        String manager = PoliticalCapitalDisplay.htmlText(summary.getPlayerName());
+        String pending = PoliticalCapitalDisplay.htmlText(summary.getPendingMatchTitle());
+        String balance = PoliticalCapitalDisplay.html(summary.getPC(), CustomDialog.getDialogFontSize());
+        return detailed ? summary.getDetailedSummary(manager, pending, balance)
+                : summary.getOneLineSummary(manager, pending, balance);
+    }
+
+    private int showSlotChoices(String message, List<CampaignMode.SaveSlotSummary> slots,
+            String cancel, double heightRatio, double widthRatio) {
+        String[] options = new String[slots.size() + 1];
+        String[] fullNames = new String[options.length];
+        for (int i = 0; i < slots.size(); i++) {
+            CampaignMode.SaveSlotSummary slot = slots.get(i);
+            if (slot.exists() && !slot.isCorrupt()) {
+                options[i] = slotOptionHtml(slot);
+                fullNames[i] = slot.getOneLineSummary(slot.getPlayerName(), slot.getPendingMatchTitle(),
+                        String.format(Locale.US, "%,d Political Capital", slot.getPC()));
+            } else {
+                options[i] = slot.getOneLineSummary();
+            }
+        }
+        options[slots.size()] = cancel;
+        CustomDialog dialog = new CustomDialog(frame, message, MatchedWalnutArt.SAVE_LOAD, options,
+                "settings", heightRatio, widthRatio, 0, fullNames);
+        return dialog.getSelectedOption();
+    }
+
+    private static String slotOptionHtml(CampaignMode.SaveSlotSummary slot) {
+        int size = CustomDialog.getSlotFontSize();
+        String heading = "Slot " + slot.getSlotNumber() + (slot.hasPendingPlayableMatch() ? " · Pending" : "")
+                + ": " + slot.getPlayerName();
+        java.awt.FontMetrics metrics = new JLabel().getFontMetrics(GameFonts.font(Font.BOLD, size));
+        int width = CustomDialog.getSlotCaptionWidth();
+        if (metrics.stringWidth(heading) > width) {
+            int end = 0;
+            int available = width - metrics.stringWidth("…");
+            while (end < heading.length()) {
+                int next = heading.offsetByCodePoints(end, 1);
+                if (metrics.stringWidth(heading.substring(0, next)) > available) {
+                    break;
+                }
+                end = next;
+            }
+            heading = heading.substring(0, end) + "…";
+        }
+        String record = slot.getWins() + "-" + slot.getLosses() + " · "
+                + slot.getCardsOwned() + "/" + slot.getTotalCards() + " cards · ";
+        ImageIcon pin = PoliticalCapitalDisplay.icon(size);
+        String digits = String.format(Locale.US, "%,d", slot.getPC());
+        int balanceWidth = metrics.stringWidth(digits + " ")
+                + (pin == null ? metrics.stringWidth("PC") : pin.getIconWidth());
+        String context = metrics.stringWidth(record) + balanceWidth <= width ? record : "";
+        return "<html><center>" + PoliticalCapitalDisplay.htmlText(heading) + "<br>" + context
+                + PoliticalCapitalDisplay.html(slot.getPC(), size) + "</center></html>";
+    }
+
+    private void showPackShortfall(String packName, int cost, int balance) {
+        int size = CustomDialog.getDialogFontSize();
+        showShortDialog("Not Enough Political Capital",
+                "You need " + PoliticalCapitalDisplay.html((long) cost - balance, size)
+                        + " more to open " + PoliticalCapitalDisplay.htmlText(packName)
+                        + ".\nCost: " + PoliticalCapitalDisplay.html(cost, size)
+                        + "\nCurrent balance: " + PoliticalCapitalDisplay.html(balance, size), true);
     }
 
     private void showShortDialog(String title, String message, boolean error) {
+        String heading = MatchedWalnutArt.SAVE_LOAD.equals(title) ? title : "Settings";
         CustomDialog.showCustomDialog(
                 frame,
                 message,
-                error ? "files/errortitle.PNG" : "files/settingstitle.PNG",
+                error ? "Error" : heading,
                 new String[] { "Ok" },
                 error ? "error" : "settings",
                 0.85,
@@ -6781,23 +4460,7 @@ public class RunCampaignMode implements Runnable {
         );
     }
 
-    private void appendLog(String text) {
-        // RunCampaignMode no longer mirrors captured engine output to the console.
-        // User-facing results are shown through dialogs and dashboard panels instead.
-    }
-
-    private OperationResult captureVoidOutput(VoidOperation operation) {
-        return captureOutput(() -> {
-            operation.run();
-            return true;
-        });
-    }
-
     private OperationResult captureBooleanOutput(BooleanOperation operation) {
-        return captureOutput(operation);
-    }
-
-    private OperationResult captureOutput(BooleanOperation operation) {
         PrintStream originalOut = System.out;
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         PrintStream capture = new PrintStream(buffer);
@@ -6818,8 +4481,19 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void setActionButtonsEnabled(boolean enabled) {
+        actionsEnabled = enabled;
+        updateNavigationAvailability();
+    }
+
+    private void updateNavigationAvailability() {
+        boolean reviewing = showingMenu(CampaignFinishReview.class) || (showingMenu(CampaignNewspaper.class)
+                && Boolean.TRUE.equals(((JPanel) displayPanel.getComponent(0)).getClientProperty(FINISH_FOLLOWS)));
+        if (bulletin != null) bulletin.setRecordAvailable(actionsEnabled && !reviewing && namingSlot == 0
+                && campaign != null && campaign.getPlayer() != null && campaign.getStarterIntroduction() == null
+                && !campaign.hasUnsettledResult());
+        if (actionButtons == null) return;
         for (JButton button : actionButtons) {
-            button.setEnabled(enabled);
+            button.setEnabled(actionsEnabled && (campaign == null || !campaign.hasUnsettledResult()) && (!reviewing || !navigationButtons.containsValue(button)));
         }
     }
 
@@ -6829,26 +4503,7 @@ public class RunCampaignMode implements Runnable {
 
     private void installFrameIconAndCursor() {
         installDialogIcon(frame);
-
-        try {
-            URL cursorUrl = getClass().getClassLoader().getResource(PREFIX + "files/mouse.PNG");
-            if (cursorUrl != null) {
-                Image cursorImage = Toolkit.getDefaultToolkit().getImage(cursorUrl);
-                Image scaledCursorImage = cursorImage.getScaledInstance(
-                        Math.max(48, (int) (80 * (cardSize / 275.0))),
-                        Math.max(48, (int) (80 * (cardSize / 275.0))),
-                        Image.SCALE_SMOOTH
-                );
-                Cursor customCursor = Toolkit.getDefaultToolkit().createCustomCursor(
-                        scaledCursorImage,
-                        new Point(0, 0),
-                        "Campaign Cursor"
-                );
-                frame.setCursor(customCursor);
-            }
-        } catch (Exception ignored) {
-            // Cursor is cosmetic; keep running if it fails.
-        }
+        GameCursor.install(frame);
     }
 
     private void installDialogIcon(java.awt.Window window) {
@@ -6877,104 +4532,6 @@ public class RunCampaignMode implements Runnable {
         }
     }
 
-    private ImageIcon loadScaledIcon(String path, int width, int height) {
-        if (path == null || path.trim().isEmpty() || width <= 0 || height <= 0) {
-            return null;
-        }
-
-        String cacheKey = buildIconCacheKey(path, width, height);
-        synchronized (scaledIconCache) {
-            ImageIcon cachedIcon = scaledIconCache.get(cacheKey);
-            if (cachedIcon != null) {
-                return cachedIcon;
-            }
-        }
-
-        ImageIcon loadedIcon = loadScaledIconUncached(path, width, height);
-        if (loadedIcon != null) {
-            synchronized (scaledIconCache) {
-                scaledIconCache.put(cacheKey, loadedIcon);
-            }
-        }
-        return loadedIcon;
-    }
-
-    private String buildIconCacheKey(String path, int width, int height) {
-        return path + "|" + width + "x" + height;
-    }
-
-    private ImageIcon loadScaledIconUncached(String path, int width, int height) {
-        try {
-            URL url = findResource(path);
-            if (url == null) {
-                return null;
-            }
-
-            Image originalImage = new ImageIcon(url).getImage();
-            BufferedImage scaledImage = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-            Graphics2D graphics = scaledImage.createGraphics();
-            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            graphics.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            graphics.drawImage(originalImage, 0, 0, width, height, null);
-            graphics.dispose();
-            return new ImageIcon(scaledImage);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private ImageIcon loadMissingScaledIcon(String path, int width, int height) {
-        if (path == null || path.trim().isEmpty() || width <= 0 || height <= 0) {
-            return null;
-        }
-
-        String cacheKey = buildIconCacheKey(path, width, height) + "|missing";
-        synchronized (scaledIconCache) {
-            ImageIcon cachedIcon = scaledIconCache.get(cacheKey);
-            if (cachedIcon != null) {
-                return cachedIcon;
-            }
-        }
-
-        ImageIcon baseIcon = loadScaledIcon(path, width, height);
-        if (baseIcon == null) {
-            return null;
-        }
-
-        BufferedImage missingImage = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D graphics = missingImage.createGraphics();
-        graphics.drawImage(baseIcon.getImage(), 0, 0, width, height, null);
-        graphics.dispose();
-
-        for (int y = 0; y < missingImage.getHeight(); y++) {
-            for (int x = 0; x < missingImage.getWidth(); x++) {
-                int argb = missingImage.getRGB(x, y);
-                int alpha = (argb >> 24) & 0xff;
-                if (alpha == 0) {
-                    continue;
-                }
-                int red = (argb >> 16) & 0xff;
-                int green = (argb >> 8) & 0xff;
-                int blue = argb & 0xff;
-                int gray = (red + green + blue) / 3;
-
-                // Dim and flatten the image, but keep it readable enough that
-                // the player can still recognize the missing card art.
-                gray = Math.max(25, Math.min(210, (int) (gray * 0.58 + 35)));
-                alpha = Math.max(90, (int) (alpha * 0.68));
-                int newArgb = (alpha << 24) | (gray << 16) | (gray << 8) | gray;
-                missingImage.setRGB(x, y, newArgb);
-            }
-        }
-
-        ImageIcon missingIcon = new ImageIcon(missingImage);
-        synchronized (scaledIconCache) {
-            scaledIconCache.put(cacheKey, missingIcon);
-        }
-        return missingIcon;
-    }
-
     private URL findResource(String path) {
         if (path == null || path.trim().isEmpty()) {
             return null;
@@ -6997,17 +4554,7 @@ public class RunCampaignMode implements Runnable {
     }
 
     private void playButtonSound() {
-        if (soundtrackPlayer != null) {
-            soundtrackPlayer.playSoundEffect(PREFIX + "files/playbutton.MP3");
-        }
-    }
-
-    private interface FilterSelectionHandler {
-        void onSelect(String value);
-    }
-
-    private interface VoidOperation {
-        void run();
+        GameAudioManager.playSoundEffect(PREFIX + "files/playbutton.MP3");
     }
 
     private interface BooleanOperation {
@@ -7015,6 +4562,7 @@ public class RunCampaignMode implements Runnable {
     }
 
     private static class OperationResult {
+        private MatchEdition edition;
         private final boolean success;
         private final String output;
 
@@ -7024,7 +4572,7 @@ public class RunCampaignMode implements Runnable {
         }
     }
 
-    private static class CollectionProgressRow {
+    static final class CollectionProgressRow {
         private final String scopeType;
         private final String displayName;
         private final String scopeKey;
@@ -7046,47 +4594,45 @@ public class RunCampaignMode implements Runnable {
             this.deckStrength = Math.max(0.0, deckStrength);
         }
 
-        private String getScopeType() {
+        String getScopeType() {
             return scopeType;
         }
 
-        private String getScopeKey() {
+        String getScopeKey() {
             return scopeKey;
         }
 
-        private String getDisplayName() {
+        String getDisplayName() {
             return displayName;
         }
 
-        private int getOwned() {
+        int getOwned() {
             return owned;
         }
 
-        private int getTotal() {
+        int getTotal() {
             return total;
         }
 
-        private int getRequired() {
-            return required;
-        }
-
-        private double getDeckStrength() {
+        double getDeckStrength() {
             return deckStrength;
         }
 
-        private int getNeeded() {
+        int getRequired() { return required; }
+
+        int getNeeded() {
             return Math.max(0, required - owned);
         }
 
-        private boolean isEligible() {
+        boolean isEligible() {
             return owned >= required && required > 0;
         }
 
-        private double getOwnedPct() {
+        double getOwnedPct() {
             return total == 0 ? 0.0 : owned * 100.0 / total;
         }
 
-        private String getTypeLabel() {
+        String getTypeLabel() {
             if (COLLECTION_SCOPE_ERA.equals(scopeType)) {
                 return "Era";
             }
@@ -7096,14 +4642,14 @@ public class RunCampaignMode implements Runnable {
             return scopeType;
         }
 
-        private String getStatusText() {
+        String getStatusText() {
             if (isEligible()) {
                 return "Eligible";
             }
             return "Need " + getNeeded();
         }
 
-        private String getStrengthText() {
+        String getStrengthText() {
             if (!isEligible()) {
                 return "—";
             }
@@ -7164,55 +4710,6 @@ public class RunCampaignMode implements Runnable {
 
         private boolean isOwned() {
             return owned;
-        }
-    }
-
-    private static class CardIconData {
-        private final President president;
-        private final int imageWidth;
-        private final ImageIcon icon;
-        private final boolean owned;
-
-        private CardIconData(President president, int imageWidth, ImageIcon icon) {
-            this(president, imageWidth, icon, true);
-        }
-
-        private CardIconData(President president, int imageWidth, ImageIcon icon, boolean owned) {
-            this.president = president;
-            this.imageWidth = imageWidth;
-            this.icon = icon;
-            this.owned = owned;
-        }
-
-        private President getPresident() {
-            return president;
-        }
-
-        private int getImageWidth() {
-            return imageWidth;
-        }
-
-        private ImageIcon getIcon() {
-            return icon;
-        }
-
-        private boolean isOwned() {
-            return owned;
-        }
-    }
-
-    /**
-     * Tiny spacer helper so the title stays centered opposite the logo.
-     */
-    private static class BoxLikeSpacer extends JLabel {
-        private static final long serialVersionUID = 1L;
-
-        private BoxLikeSpacer(Dimension size) {
-            setPreferredSize(size);
-        }
-
-        private static Component logoWidthSpacer(JLabel logo) {
-            return new BoxLikeSpacer(logo.getPreferredSize());
         }
     }
 

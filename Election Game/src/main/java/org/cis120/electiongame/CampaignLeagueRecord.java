@@ -15,6 +15,8 @@ public class CampaignLeagueRecord {
     private int bestWins;
     private int perfectSeasons;
     private String lastResult;
+    private int titles;
+    private boolean titleCountLowerBound;
 
     public CampaignLeagueRecord(String divisionId) {
         this(divisionId, 0, 0, 0, 0, 0, "No seasons played");
@@ -31,6 +33,7 @@ public class CampaignLeagueRecord {
         this.bestWins = Math.max(0, bestWins);
         this.perfectSeasons = Math.max(0, perfectSeasons);
         this.lastResult = cleanLastResult(lastResult);
+        recoverLegacyTitles();
     }
 
     public String getDivisionId() {
@@ -55,6 +58,14 @@ public class CampaignLeagueRecord {
 
     public int getPerfectSeasons() {
         return perfectSeasons;
+    }
+
+    public int getTitles() {
+        return titles;
+    }
+
+    public boolean isTitleCountLowerBound() {
+        return titleCountLowerBound;
     }
 
     public String getLastResult() {
@@ -82,6 +93,9 @@ public class CampaignLeagueRecord {
         totalWins += season.getWins();
         totalLosses += season.getLosses();
         bestWins = Math.max(bestWins, season.getWins());
+        if (season.getWins() >= CampaignLeagueDivision.THIRD_REWARD_WIN_THRESHOLD) {
+            titles++;
+        }
         if (season.getWins() >= season.getSeasonLength()) {
             perfectSeasons++;
         }
@@ -90,7 +104,8 @@ public class CampaignLeagueRecord {
 
     public String toSaveString() {
         return divisionId + "|" + seasonsPlayed + "|" + totalWins + "|" + totalLosses
-                + "|" + bestWins + "|" + perfectSeasons + "|" + sanitizeSaveText(lastResult);
+                + "|" + bestWins + "|" + perfectSeasons + "|" + sanitizeSaveText(lastResult)
+                + "|" + titles + "|" + titleCountLowerBound;
     }
 
     public static CampaignLeagueRecord fromSaveString(String saveString) {
@@ -114,11 +129,60 @@ public class CampaignLeagueRecord {
         int perfectSeasons = parts.length > 5 ? parseNonNegativeInt(parts[5], 0) : 0;
         String lastResult = parts.length > 6 ? parts[6] : "No seasons played";
 
-        return new CampaignLeagueRecord(
+        CampaignLeagueRecord record = new CampaignLeagueRecord(
                 divisionId, seasonsPlayed, totalWins, totalLosses,
                 bestWins, perfectSeasons, lastResult
         );
+        if (parts.length >= 9) {
+            int savedTitles = parseNonNegativeInt(parts[7], -1);
+            if (savedTitles >= 0 && ("true".equals(parts[8]) || "false".equals(parts[8]))) {
+                record.titles = savedTitles;
+                record.titleCountLowerBound = Boolean.parseBoolean(parts[8]);
+            }
+        }
+        return record;
     }
+
+    /** Old ten-game records stored total wins, perfect seasons, the best season and the last score.
+     *  A 9-1 and a 10-0 both win a trophy. Some older histories admit multiple title totals. */
+    private void recoverLegacyTitles() {
+        final int seasonLength = 10;
+        final int titleThreshold = 9;
+        titles = Math.max(perfectSeasons, bestWins >= titleThreshold ? 1 : 0);
+        if (bestWins < titleThreshold && perfectSeasons == 0) return;
+        titleCountLowerBound = seasonsPlayed > titles;
+        if ((long) seasonsPlayed * seasonLength != (long) totalWins + totalLosses
+                || bestWins > seasonLength || perfectSeasons > seasonsPlayed
+                || (bestWins == seasonLength) != (perfectSeasons > 0)) return;
+
+        // Remove every 10-0 and, when available, the last non-perfect season with its known score.
+        long remaining = seasonsPlayed - perfectSeasons;
+        long wins = totalWins - (long) perfectSeasons * seasonLength;
+        int known = perfectSeasons;
+        String[] last = lastResult.split("-", -1);
+        int lastWins = last.length == 2 ? parseNonNegativeInt(last[0], -1) : -1;
+        int lastLosses = last.length == 2 ? parseNonNegativeInt(last[1], -1) : -1;
+        boolean knowLast = lastWins >= 0 && lastLosses >= 0 && (long) lastWins + lastLosses == seasonLength;
+        if (knowLast && lastWins < seasonLength) {
+            remaining--;
+            wins -= lastWins;
+            if (lastWins == titleThreshold) known++;
+        }
+        if (remaining < 0 || wins < 0 || wins > remaining * titleThreshold) return;
+
+        // A non-title season supplies at most eight wins; a 9-1 supplies one additional win.
+        long minimum = Math.max(0L, wins - remaining * (titleThreshold - 1));
+        long maximum = Math.min(remaining, wins / titleThreshold);
+        if (bestWins == titleThreshold && !(knowLast && lastWins == titleThreshold)) {
+            minimum = Math.max(1L, minimum);
+        }
+        if (minimum <= maximum && known + minimum >= titles) {
+            titles = (int) (known + minimum);
+            titleCountLowerBound = minimum != maximum;
+        }
+    }
+
+
 
     private static String cleanLastResult(String text) {
         if (text == null || text.trim().isEmpty()) {

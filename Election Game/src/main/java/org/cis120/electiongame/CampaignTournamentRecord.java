@@ -29,8 +29,8 @@ public class CampaignTournamentRecord {
     ) {
         this.tournamentId = cleanTournamentId(tournamentId);
         this.attempts = Math.max(0, attempts);
-        this.titles = Math.max(0, titles);
         this.bestFinish = sanitizeFinish(bestFinish);
+        this.titles = Math.max(this.bestFinish == FINISH_CHAMPION ? 1 : 0, titles);
         this.lastResult = cleanLastResult(lastResult);
     }
 

@@ -1,5 +1,9 @@
 package org.cis120.electiongame;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 /**
  * Mutable state for the player's current League Mode season.
  *
@@ -11,23 +15,39 @@ public class CampaignLeagueSeason {
 
     private final String divisionId;
     private final int seasonLength;
+    private final boolean trophyRun;
     private int gamesPlayed;
     private int wins;
     private int losses;
     private boolean rewardClaimed;
     private boolean historyRecorded;
     private String lastResult;
+    private final List<String> gameScores = new ArrayList<>();
+    // A negative total denotes a season already in progress before payouts were recorded.
+    private long earnedPC;
 
     public CampaignLeagueSeason(String divisionId, int seasonLength) {
-        this(divisionId, seasonLength, 0, 0, 0, false, false, "Not Started");
+        this(divisionId, seasonLength, false);
+    }
+
+    public CampaignLeagueSeason(String divisionId, int seasonLength, boolean trophyRun) {
+        this(divisionId, seasonLength, 0, 0, 0, false, false, "Not Started", trophyRun);
     }
 
     public CampaignLeagueSeason(
             String divisionId, int seasonLength, int gamesPlayed, int wins, int losses,
             boolean rewardClaimed, boolean historyRecorded, String lastResult
     ) {
+        this(divisionId, seasonLength, gamesPlayed, wins, losses, rewardClaimed, historyRecorded, lastResult, false);
+    }
+
+    private CampaignLeagueSeason(
+            String divisionId, int seasonLength, int gamesPlayed, int wins, int losses,
+            boolean rewardClaimed, boolean historyRecorded, String lastResult, boolean trophyRun
+    ) {
         this.divisionId = CampaignLeagueDivision.cleanId(divisionId);
         this.seasonLength = Math.max(1, seasonLength);
+        this.trophyRun = trophyRun;
         this.gamesPlayed = clamp(gamesPlayed, 0, this.seasonLength);
         this.wins = Math.max(0, wins);
         this.losses = Math.max(0, losses);
@@ -35,6 +55,10 @@ public class CampaignLeagueSeason {
         this.rewardClaimed = rewardClaimed;
         this.historyRecorded = historyRecorded;
         this.lastResult = cleanLastResult(lastResult);
+        this.earnedPC = this.gamesPlayed == 0 ? 0 : -1;
+        for (int game = 0; game < this.gamesPlayed; game++) {
+            gameScores.add("");
+        }
     }
 
     public String getDivisionId() {
@@ -43,6 +67,10 @@ public class CampaignLeagueSeason {
 
     public int getSeasonLength() {
         return seasonLength;
+    }
+
+    public boolean isTrophyRun() {
+        return trophyRun;
     }
 
     public int getGamesPlayed() {
@@ -93,11 +121,30 @@ public class CampaignLeagueSeason {
         return isCompleted() ? seasonLength : gamesPlayed + 1;
     }
 
+    public List<String> getGameScores() {
+        return Collections.unmodifiableList(new ArrayList<>(gameScores));
+    }
+
+    public long getEarnedPC() {
+        return earnedPC;
+    }
+
+    public void recordGame(CampaignMatchResult result, boolean forfeited, int pcReward) {
+        String score = result.getPlayerRoundsWon() + "-" + result.getCpuRoundsWon();
+        recordGame(result.didPlayerWin(), forfeited, score, pcReward);
+    }
+
     public void recordGame(boolean won, boolean forfeited) {
+        recordGame(won, forfeited, "", forfeited ? 0 : -1);
+    }
+
+    private void recordGame(boolean won, boolean forfeited, String score, int pcReward) {
         if (isCompleted()) {
             return;
         }
 
+        gameScores.add(score + "|" + (forfeited ? "Forfeit" : won ? "Win" : "Loss"));
+        earnedPC = earnedPC >= 0 && pcReward >= 0 ? earnedPC + pcReward : -1;
         gamesPlayed++;
         if (won) {
             wins++;
@@ -118,7 +165,8 @@ public class CampaignLeagueSeason {
 
     public String toSaveString() {
         return divisionId + "|" + seasonLength + "|" + gamesPlayed + "|" + wins + "|" + losses
-                + "|" + rewardClaimed + "|" + historyRecorded + "|" + sanitizeSaveText(lastResult);
+                + "|" + rewardClaimed + "|" + historyRecorded + "|" + sanitizeSaveText(lastResult)
+                + "|" + trophyRun + "|" + earnedPC + "|" + String.join(",", gameScores).replace('|', ':');
     }
 
     public static CampaignLeagueSeason fromSaveString(String saveString) {
@@ -143,10 +191,26 @@ public class CampaignLeagueSeason {
         boolean historyRecorded = parts.length > 6 && parseBoolean(parts[6]);
         String lastResult = parts.length > 7 ? parts[7] : "Not Started";
 
-        return new CampaignLeagueSeason(
+        CampaignLeagueSeason season = new CampaignLeagueSeason(
                 divisionId, seasonLength, gamesPlayed, wins, losses,
-                rewardClaimed, historyRecorded, lastResult
+                rewardClaimed, historyRecorded, lastResult, parts.length > 8 && parseBoolean(parts[8])
         );
+        if (parts.length > 9) {
+            try {
+                season.earnedPC = Math.max(-1L, Long.parseLong(parts[9]));
+            } catch (NumberFormatException ignored) {
+                // Keep the legacy unknown total when the optional field is unreadable.
+            }
+        }
+        if (parts.length > 10) {
+            String[] scores = parts[10].split(",", -1);
+            for (int i = 0; i < Math.min(season.gamesPlayed, scores.length); i++) {
+                if (scores[i].matches("(?:\\d+-\\d+)?:(Win|Loss|Forfeit)")) {
+                    season.gameScores.set(i, scores[i].replace(':', '|'));
+                }
+            }
+        }
+        return season;
     }
 
     private void sanitizeRecordCounts() {

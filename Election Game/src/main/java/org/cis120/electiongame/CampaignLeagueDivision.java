@@ -14,16 +14,17 @@ import java.util.Objects;
  * collection size, and each season uses the player's whole owned collection.
  *
  * This class stores the stable rules for a division: collection gate, season
- * length, rough CPU difficulty, per-game PC payouts, and the final reward-pack
+ * length, rough CPU difficulty label, exact CPU AI strength, per-game PC payouts,
+ * and the final reward-pack
  * tiers earned at 3+, 6+, and 9+ wins.
  */
 public class CampaignLeagueDivision {
 
-    public static final int DEFAULT_SEASON_LENGTH = 10;
-    public static final double DEFAULT_CPU_MIN_RATING = 1.0;
-    public static final int FIRST_REWARD_WIN_THRESHOLD = 3;
-    public static final int SECOND_REWARD_WIN_THRESHOLD = 6;
-    public static final int THIRD_REWARD_WIN_THRESHOLD = 9;
+    public static final int DEFAULT_SEASON_LENGTH = CampaignEconomy.LEAGUE_DEFAULT_SEASON_LENGTH;
+    public static final double DEFAULT_CPU_MIN_RATING = CampaignEconomy.LEAGUE_DEFAULT_CPU_MIN_RATING;
+    public static final int FIRST_REWARD_WIN_THRESHOLD = CampaignEconomy.LEAGUE_FIRST_REWARD_WIN_THRESHOLD;
+    public static final int SECOND_REWARD_WIN_THRESHOLD = CampaignEconomy.LEAGUE_SECOND_REWARD_WIN_THRESHOLD;
+    public static final int THIRD_REWARD_WIN_THRESHOLD = CampaignEconomy.LEAGUE_THIRD_REWARD_WIN_THRESHOLD;
 
     private final String id;
     private final int divisionNumber;
@@ -32,6 +33,7 @@ public class CampaignLeagueDivision {
     private final int seasonLength;
     private final String difficulty;
     private final double cpuMinimumRating;
+    private final double cpuAiDifficulty;
     private final int winRewardPC;
     private final int lossRewardPC;
     private final List<RewardTier> rewardTiers;
@@ -43,13 +45,38 @@ public class CampaignLeagueDivision {
     ) {
         this(
                 id, divisionNumber, name, minimumCollectionSize, DEFAULT_SEASON_LENGTH,
-                difficulty, DEFAULT_CPU_MIN_RATING, winRewardPC, lossRewardPC, rewardTiers
+                difficulty, DEFAULT_CPU_MIN_RATING, CampaignEconomy.getCpuAiDifficulty(difficulty),
+                winRewardPC, lossRewardPC, rewardTiers
         );
     }
 
     public CampaignLeagueDivision(
             String id, int divisionNumber, String name, int minimumCollectionSize,
             int seasonLength, String difficulty, double cpuMinimumRating,
+            int winRewardPC, int lossRewardPC, RewardTier... rewardTiers
+    ) {
+        this(
+                id, divisionNumber, name, minimumCollectionSize, seasonLength,
+                difficulty, cpuMinimumRating, CampaignEconomy.getCpuAiDifficulty(difficulty),
+                winRewardPC, lossRewardPC, rewardTiers
+        );
+    }
+
+    public CampaignLeagueDivision(
+            String id, int divisionNumber, String name, int minimumCollectionSize,
+            String difficulty, double cpuMinimumRating, double cpuAiDifficulty,
+            int winRewardPC, int lossRewardPC, RewardTier... rewardTiers
+    ) {
+        this(
+                id, divisionNumber, name, minimumCollectionSize, DEFAULT_SEASON_LENGTH,
+                difficulty, cpuMinimumRating, cpuAiDifficulty,
+                winRewardPC, lossRewardPC, rewardTiers
+        );
+    }
+
+    public CampaignLeagueDivision(
+            String id, int divisionNumber, String name, int minimumCollectionSize,
+            int seasonLength, String difficulty, double cpuMinimumRating, double cpuAiDifficulty,
             int winRewardPC, int lossRewardPC, RewardTier... rewardTiers
     ) {
         if (id == null || id.trim().isEmpty()) {
@@ -66,6 +93,7 @@ public class CampaignLeagueDivision {
         this.seasonLength = Math.max(1, seasonLength);
         this.difficulty = normalizeDifficulty(difficulty);
         this.cpuMinimumRating = Math.max(0.0, cpuMinimumRating);
+        this.cpuAiDifficulty = clampCpuAiDifficulty(cpuAiDifficulty);
         this.winRewardPC = Math.max(0, winRewardPC);
         this.lossRewardPC = Math.max(0, lossRewardPC);
 
@@ -112,6 +140,10 @@ public class CampaignLeagueDivision {
      */
     public double getCpuMinimumRating() {
         return cpuMinimumRating;
+    }
+
+    public double getCpuAiDifficulty() {
+        return cpuAiDifficulty;
     }
 
     public int getWinRewardPC() {
@@ -172,7 +204,8 @@ public class CampaignLeagueDivision {
             RewardTier tier = rewardTiers.get(i);
             builder.append(tier.getWinsRequired()).append("+ wins: ")
                     .append(String.format("%.1f+", tier.getMinimumRating()))
-                    .append(" card");
+                    .append(" x").append(CampaignEconomy.LEAGUE_REWARD_PACK_CARD_COUNT)
+                    .append(" cards");
         }
         return builder.toString();
     }
@@ -200,45 +233,7 @@ public class CampaignLeagueDivision {
     }
 
     public static List<CampaignLeagueDivision> buildDefaultDivisions() {
-        ArrayList<CampaignLeagueDivision> divisions = new ArrayList<CampaignLeagueDivision>();
-
-        divisions.add(new CampaignLeagueDivision(
-                "DIVISION_5_LOCAL", 5, "Local League", 25,
-                "Easy", 5000, 2000,
-                new RewardTier(3, 2.0),
-                new RewardTier(6, 2.5),
-                new RewardTier(9, 3.0)
-        ));
-        divisions.add(new CampaignLeagueDivision(
-                "DIVISION_4_STATE", 4, "State League", 75,
-                "Easy", 8000, 3000,
-                new RewardTier(3, 3.0),
-                new RewardTier(6, 3.5),
-                new RewardTier(9, 4.0)
-        ));
-        divisions.add(new CampaignLeagueDivision(
-                "DIVISION_3_CONGRESSIONAL", 3, "Congressional League", 150,
-                "Medium", 12000, 4000,
-                new RewardTier(3, 4.0),
-                new RewardTier(6, 4.5),
-                new RewardTier(9, 5.0)
-        ));
-        divisions.add(new CampaignLeagueDivision(
-                "DIVISION_2_NATIONAL", 2, "National League", 300,
-                "Medium", 16000, 5000,
-                new RewardTier(3, 5.0),
-                new RewardTier(6, 5.5),
-                new RewardTier(9, 6.0)
-        ));
-        divisions.add(new CampaignLeagueDivision(
-                "DIVISION_1_PRESIDENTIAL", 1, "Presidential League", 500,
-                "Hard", 22000, 6000,
-                new RewardTier(3, 6.0),
-                new RewardTier(6, 6.5),
-                new RewardTier(9, 7.0)
-        ));
-
-        return Collections.unmodifiableList(divisions);
+        return CampaignEconomy.buildDefaultLeagueDivisions();
     }
 
     public static String cleanId(String text) {
@@ -259,9 +254,16 @@ public class CampaignLeagueDivision {
         return "Medium";
     }
 
+    private static double clampCpuAiDifficulty(double cpuAiDifficulty) {
+        if (Double.isNaN(cpuAiDifficulty) || Double.isInfinite(cpuAiDifficulty)) {
+            return CampaignEconomy.MEDIUM_CPU_AI_DIFFICULTY;
+        }
+        return Math.max(0.0, Math.min(1.0, cpuAiDifficulty));
+    }
+
     /**
-     * One end-of-season reward tier. The pack itself is always one card from
-     * the full candidate pool; wins only raise the minimum card rating.
+     * One end-of-season reward tier. The pack uses the league reward card count
+     * from CampaignEconomy; wins only raise the minimum card rating.
      */
     public static class RewardTier implements Comparable<RewardTier> {
         private final int winsRequired;

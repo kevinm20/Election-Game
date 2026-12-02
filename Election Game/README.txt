@@ -26,7 +26,7 @@ PennKey: kevmani
  	-TreeMaps for the AI. It mapped each president in the AI's hand to a score that the AI would use to play its
  	cards, and also map presidents to a pair of policies for the AI.
 
-  2. Inheritance and Subtying: In order for my game to work, I needed a few examples of this. First, I made the superclass
+  2. Inheritance and Subtyping: In order for my game to work, I needed a few examples of this. First, I made the superclass
      "Card" that was extended by President, Election, and Policy. This was necessary because my decks dealt in cards,
      and that having this one superclass for those three made making them all extend comparable very easy in case I had
      to do that anywhere in my ode.

@@ -217,7 +217,7 @@ public class President extends Card {
 
     double getValue() {
         double av = getAv();
-        double value = 1356.44 * av * av + 1934.93 * av - 2291.37;
+        double value = 1356.44 * av * av + 1934.93 * av - 2291.37 + 10000;
         return Math.max(1000.0, value);
     }
 
@@ -244,31 +244,27 @@ public class President extends Card {
     }
 
     int checkScore(String att1, String att2, String reg) {
-        int score = getAttributePair(att1, att2);
-
-        if (reg != null && reg.equals(region)) {
-            score += 3;
-        }
-
-        return score;
+        return getAttributePair(att1, att2) + regionPoints(reg);
     }
 
-    int checkMatch(Policy p) {
-        if (p == null) {
-            return 0;
-        }
+    int regionPoints(String electionRegion) {
+        return electionRegion != null && electionRegion.equals(region) ? 3 : 0;
+    }
 
-        boolean marqueeMatch = marquee.equals(p.getName());
-        boolean ideologyMatch = p.checkIdeology(ideology);
+    int marqueePoints(Policy policy) {
+        return isMarquee(policy) ? 3 : 0;
+    }
 
-        if (marqueeMatch && ideologyMatch) {
-            return 5;
-        } else if (marqueeMatch) {
-            return 4;
-        } else if (ideologyMatch) {
-            return 2;
-        }
-        return 0;
+    int ideologyPoints(Policy policy, int marqueePoints) {
+        if (policy == null) return 0;
+        if (policy.checkIdeology(ideology)) return 2;
+        // An off-ideology marquee still earns one point on the ideology step.
+        return marqueePoints > 0 ? 1 : 0;
+    }
+
+    int checkMatch(Policy policy) {
+        int marquee = marqueePoints(policy);
+        return marquee + ideologyPoints(policy, marquee);
     }
 
     @Override
@@ -288,7 +284,7 @@ public class President extends Card {
         return super.getName();
     }
 
-    private int getAttributeValue(String attribute) {
+    int getAttributeValue(String attribute) {
         switch (attribute) {
             case "exp":
                 return experience;
@@ -299,7 +295,7 @@ public class President extends Card {
             case "nam":
                 return nameRec;
             default:
-                return 0;
+                throw new IllegalArgumentException("Unknown election attribute: " + attribute);
         }
     }
 

@@ -33,9 +33,8 @@ import javax.swing.*;
 import java.awt.dnd.*;
 import java.awt.datatransfer.*;
 import javazoom.jl.decoder.JavaLayerException;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.function.Consumer;
 
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.LineBorder;
@@ -47,9 +46,10 @@ import javax.swing.border.LineBorder;
  * This class sets up the top-level frame and widgets for the GUI.
  *
  * v7.2 wraps the playable match UI in an internal match screen panel.
- * v9.1 adds a two-choice home screen: Quick Play and Campaign Mode.
+ * v9.1 adds a two-choice home screen: Exhibition and Campaign Mode.
  * v9.2 vertically centers the first-level home buttons.
  * v9.3 offsets home-menu buttons slightly downward for better banner spacing.
+ * v15.1 routes soundtrack ownership and audio controls through GameAudioManager.
  * Home, Campaign Mode, and playable matches now swap as screens inside the
  * single main Campaign Clash JFrame instead of directly adding/removing match
  * widgets all over the frame.
@@ -59,14 +59,16 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
     private JFrame frame;
     private BackgroundPanel loadingScreen;
     private JPanel loadingButtonPanel;
-    private GridBagConstraints loadingButtonConstraints;
     private JButton[] loadingHomeButtons;
-    private BackgroundPanel aiCardsPanel;
+    private JPanel aiCardsPanel;
+    private WonElectionRack firstElectionRack;
+    private WonElectionRack secondElectionRack;
     private JScrollPane userPoliciesScrollPane;
-    private BackgroundPanel controlPanel;
-    private JLabel statusLabel;
-    private JPanel matchScreenPanel;
+    private JPanel controlPanel;
+    private MatchScoreboard statusLabel;
+    private CpuTableDeal matchScreenPanel;
     private Component currentBottomMatchComponent;
+    private GameplayRailButton handSwitch;
 
     private boolean activeCampaignMatchMode = false;
     private boolean activeCampaignMatchResultSent = false;
@@ -75,13 +77,15 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
     private SoundtrackPlayer soundtrackPlayer = null;
     private RunCampaignMode embeddedCampaignMode = null;
     private JPanel embeddedCampaignPanel = null;
+    private CampaignObjectiveSession liveClassicSession;
+    private final Map<ObjectiveMatch, CampaignObjectiveSession> pendingClassicObjectives = new LinkedHashMap<>();
 
 	private ElectionGame election = new ElectionGame();
 	private boolean starting = true;
 	GameBoard board = null;
 	UserDeck user_cards;
 	UserPolicies up;
-	BackgroundPanel decks;
+	JPanel decks;
 	private boolean twoplayermode = false;
 	private boolean swapmode = false;
 	private String deckSet = "standard";
@@ -91,22 +95,16 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	private boolean askToResign = true;
 	private int keyboardSelectedIndex = -1;
 	private boolean keyboardSelectionActive = false;
-	private SoundtrackPlayer keyboardPlayer = null;
+	private JLabel highlightedHandCard;
 	private static final Color KEYBOARD_SELECTION_COLOR = Color.YELLOW;
 	
 	
 	// Login settings
-	private int loginMode = -1;
 	private String activeAccount = null;
 	private String[] accountSettingsArray = null;
 	private BufferedReader reader = null;
 	private BufferedReader reader2 = null;
 	private String accountSettings = null;
-	private double deckWidthRatio = 215.0 / 1920.0;
-	private double controlPanelHeightRatio = 697.0 / 1200.0; // Same height ratio as decks
-	private double controlPanelWidthRatio = 215.0 / 1920.0; // Width ratio for the control panel
-	private double controlPanelStartYRatio = 106.0 / 1200.0; // Start after AI cards area (same as decks)
-	private double controlPanelStartXRatio = 1.0 - controlPanelWidthRatio; // Start from the right side
 	
 
 	/*
@@ -126,7 +124,14 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	 */
 	static String prefix = detectResourcePrefix();
 
-	private final Map<String, ImageIcon> scaledImageCache = new HashMap<String, ImageIcon>();
+	// Keep recent match art without retaining every scaled card from a long session.
+    private static final int MAX_SCALED_ICONS = 128;
+    private final Map<String, ImageIcon> scaledImageCache = new LinkedHashMap<String, ImageIcon>(32, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ImageIcon> eldest) {
+            return size() > MAX_SCALED_ICONS;
+        }
+    };
 
 	// Change this if the screen is wacky
 	int cardSize = 275;
@@ -227,68 +232,51 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		return normalized;
 	}
 
-	private Image getResourceImage(String path) {
-		URL url = loadResourceURL(path);
-		if (url == null) {
-			return null;
-		}
-		ImageIcon icon = new ImageIcon(url);
-		if (icon.getIconWidth() <= 0 || icon.getIconHeight() <= 0) {
-			return null;
-		}
-		return icon.getImage();
-	}
+    private ImageIcon getScaledResourceIcon(String path, int width, int height) {
+        return getScaledIcon(path, width, height, null);
+    }
 
-	private ImageIcon getScaledResourceIcon(String path, int width, int height) {
-		width = Math.max(1, width);
-		height = Math.max(1, height);
-		String normalized = normalizeResourcePath(path);
-		String key = "resource|" + normalized + "|" + width + "x" + height;
-		ImageIcon cached = scaledImageCache.get(key);
-		if (cached != null) {
-			return cached;
-		}
+    private ImageIcon getScaledCardIcon(Card card, int width, int height) {
+        return card == null
+                ? getScaledResourceIcon("files/placeholder.PNG", width, height)
+                : getScaledIcon(card.getImageURL(), width, height, card);
+    }
 
-		URL url = loadResourceURL(normalized);
-		ImageIcon result;
-		if (url == null) {
-			result = createMissingImageIcon("Missing image", normalized, width, height);
-		} else {
-			ImageIcon rawIcon = new ImageIcon(url);
-			if (rawIcon.getIconWidth() <= 0 || rawIcon.getIconHeight() <= 0) {
-				result = createMissingImageIcon("Missing image", normalized, width, height);
-			} else {
-				result = new ImageIcon(rawIcon.getImage().getScaledInstance(width, height, Image.SCALE_SMOOTH));
-			}
-		}
+    private ImageIcon getScaledIcon(String path, int width, int height, Card card) {
+        width = Math.max(1, width);
+        height = Math.max(1, height);
+        String normalized = normalizeResourcePath(path);
+        String size = "|" + width + "x" + height;
+        String key = "resource|" + normalized + size;
+        ImageIcon cached = scaledImageCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
 
-		scaledImageCache.put(key, result);
-		return result;
-	}
+        URL url = loadResourceURL(normalized);
+        if (url == null) {
+            // A missing card has its own descriptive face. Keep it separate from a
+            // generic missing icon and retry the path if art is later installed.
+            key = card == null ? "missing-resource|" + normalized + size
+                    : "missing-card|" + card.getClass().getName() + "|" + card.getName() + size;
+            cached = scaledImageCache.get(key);
+            if (cached != null) {
+                return cached;
+            }
+        }
 
-	private ImageIcon getScaledCardIcon(Card card, int width, int height) {
-		if (card == null) {
-			return getScaledResourceIcon("files/placeholder.PNG", width, height);
-		}
-
-		String imagePath = normalizeResourcePath(card.getImageURL());
-		if (loadResourceURL(imagePath) != null) {
-			return getScaledResourceIcon(imagePath, width, height);
-		}
-
-		width = Math.max(1, width);
-		height = Math.max(1, height);
-		String key = "missing-card|" + card.getClass().getName() + "|" + card.getName() + "|"
-				+ width + "x" + height;
-		ImageIcon cached = scaledImageCache.get(key);
-		if (cached != null) {
-			return cached;
-		}
-
-		ImageIcon result = createMissingCardIcon(card, imagePath, width, height);
-		scaledImageCache.put(key, result);
-		return result;
-	}
+        ImageIcon result;
+        if (url == null && card != null) {
+            result = createMissingCardIcon(card, normalized, width, height);
+        } else {
+            ImageIcon raw = url == null ? null : new ImageIcon(url);
+            result = raw == null || raw.getIconWidth() <= 0 || raw.getIconHeight() <= 0
+                    ? createMissingImageIcon("Missing image", normalized, width, height)
+                    : new ImageIcon(raw.getImage().getScaledInstance(width, height, Image.SCALE_SMOOTH));
+        }
+        scaledImageCache.put(key, result);
+        return result;
+    }
 
 	private ImageIcon createMissingCardIcon(Card card, String attemptedPath, int width, int height) {
 		String title = card == null ? "Missing Card" : card.getName();
@@ -305,15 +293,15 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		int margin = Math.max(6, width / 16);
 		int y = Math.max(18, height / 14);
 		g.setColor(Color.WHITE);
-		g.setFont(new Font("Dialog", Font.BOLD, Math.max(10, width / 12)));
+		g.setFont(GameFonts.font(Font.BOLD, Math.max(10, width / 12)));
 		y = drawWrappedText(g, title, margin, y, width - 2 * margin, Math.max(12, height / 13));
 
 		g.setColor(Color.BLACK);
-		g.setFont(new Font("Dialog", Font.BOLD, Math.max(9, width / 15)));
+		g.setFont(GameFonts.font(Font.BOLD, Math.max(9, width / 15)));
 		y = Math.max(y + Math.max(8, height / 20), height / 5);
 		y = drawWrappedText(g, "Image missing", margin, y, width - 2 * margin, Math.max(10, height / 15));
 
-		g.setFont(new Font("Dialog", Font.PLAIN, Math.max(8, width / 18)));
+		g.setFont(GameFonts.font(Font.PLAIN, Math.max(8, width / 18)));
 		if (card instanceof President) {
 			President p = (President) card;
 			y += Math.max(4, height / 45);
@@ -344,11 +332,11 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		g.fillRect(0, 0, width, height);
 		g.setColor(Color.DARK_GRAY);
 		g.drawRect(0, 0, width - 1, height - 1);
-		g.setFont(new Font("Dialog", Font.BOLD, Math.max(9, width / 12)));
+		g.setFont(GameFonts.font(Font.BOLD, Math.max(9, width / 12)));
 		int y = Math.max(14, height / 5);
 		y = drawWrappedText(g, title, Math.max(5, width / 12), y,
 				width - 2 * Math.max(5, width / 12), Math.max(10, height / 8));
-		g.setFont(new Font("Dialog", Font.PLAIN, Math.max(8, width / 16)));
+		g.setFont(GameFonts.font(Font.PLAIN, Math.max(8, width / 16)));
 		drawWrappedText(g, path, Math.max(5, width / 12), y + 4,
 				width - 2 * Math.max(5, width / 12), Math.max(9, height / 10));
 		g.dispose();
@@ -419,6 +407,15 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 	
 	public void run() {
+		GameFonts.installDefaults();
+        election.setClassicObjectiveRecorder(this::openClassicObjectiveRecorder);
+        election.setLiveRoundRecorder(match -> {
+            if (isActiveCampaignMatch() && embeddedCampaignMode != null) {
+                embeddedCampaignMode.recordLiveRound(match);
+            } else if (!election.isCampaignMatchMode() && liveClassicSession != null) {
+                liveClassicSession.record(match, true, goals -> {});
+            }
+        });
 		// Used to track stats
 		long startTime = System.nanoTime();
 
@@ -428,10 +425,10 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	    // Get the screen size
 	    Dimension fullScreenSize = Toolkit.getDefaultToolkit().getScreenSize();
 	    screenWidth = fullScreenSize.width;
-	    int screenHeight = fullScreenSize.height;
 
 	    // Calculate cardSize based on screen width
 	    cardSize = (int)(screenWidth / 1920.0 * 275.0);
+        GameScrollBarUI.installDefaults(cardSize);
 	    
 	    /*Check Java Version - Should be 1.8
 	    System.out.println("Java version: " + System.getProperty("java.version"));
@@ -465,63 +462,10 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	        }
 	    }
 	    
-	    // Initialize soundtrack with prefix
-	 		List<String> tracks = Arrays.asList(
-	 		    prefix + "files/americathebeautiful.MP3",
-	 		    prefix + "files/battlehymnoftherepublic.MP3",
-	 		    prefix + "files/columbiathegemoftheocean.MP3",
-	 		    prefix + "files/dixie.MP3",
-	 		    prefix + "files/mycountrytisofthee.MP3",
-	 		    prefix + "files/starsandstripesforever.MP3",
-	 		    prefix + "files/starspangledbanner.MP3",
-	 		    prefix + "files/whenjohnnycomesmarchinghome.MP3",
-	 		    prefix + "files/yankeedoodle.MP3",
-	 		    prefix + "files/youreagrandoldflag.MP3",
-	 		    prefix + "files/camptownraces.MP3",
-	 		    prefix + "files/itsalonglongwaytotipperary.MP3",
-	 		    prefix + "files/justlikewashingtoncrossedthedelawaregeneralpershingwillcrosstherhine.MP3",
-	 		    prefix + "files/myoldkentuckyhome.MP3",
-	 		    prefix + "files/onthealamo.MP3",
-	 		    prefix + "files/onthemississippi.MP3",
-	 		    prefix + "files/packupyourtroublesinyouroldkitbagandsmilesmilesmile.MP3",
-	 		    prefix + "files/ragtimecowboyjoe.MP3",
-	 		    prefix + "files/swanee.MP3",
-	 		    prefix + "files/temptationrag.MP3",
-	 		    prefix + "files/thebattlecryoffreedom.MP3",
-	 		    prefix + "files/tramptramptramp.MP3"
-	 		);
-
-
-	 	// Create the SoundtrackPlayer instance
-	 		SoundtrackPlayer player = new SoundtrackPlayer(tracks);
-	 		soundtrackPlayer = player;
-	 		keyboardPlayer = player;
-
-	 		// Separate thread to manage playback when not muted
-	 		new Thread(() -> {
-	 		    while (!Thread.currentThread().isInterrupted()) {
-	 		        if (!player.isMuted()) {
-	 		            player.play();  // Only play when not muted
-	 		            try {
-	 		                // Sleep to prevent continuous play checks, 
-	 		                // enough time for track to finish or until mute is toggled
-	 		                Thread.sleep(10000);  // Adjust based on your track length if needed
-	 		            } catch (InterruptedException e) {
-	 		                Thread.currentThread().interrupt();
-	 		                System.out.println("Playback thread interrupted.");
-	 		                return;  // Exit the loop if interrupted
-	 		            }
-	 		        } else {
-	 		            try {
-	 		                Thread.sleep(1000);  // Add a delay while muted
-	 		            } catch (InterruptedException e) {
-	 		                Thread.currentThread().interrupt();
-	 		                System.out.println("Playback thread interrupted while muted.");
-	 		                return;  // Exit the loop if interrupted
-	 		            }
-	 		        }
-	 		    }
-	 		}).start();
+	    // Initialize the one shared soundtrack used by Exhibition, Campaign Mode,
+	    // CustomDialog button sounds, and Campaign matches.
+	    SoundtrackPlayer player = GameAudioManager.prepareDefaultSoundtrack(prefix);
+	    soundtrackPlayer = player;
 
 
 
@@ -530,132 +474,30 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	    // Set the frame to be undecorated before making it displayable
 	    frame.setUndecorated(true);
 	    
-	    // Load the custom cursor image
-        Image cursorImage = Toolkit.getDefaultToolkit().getImage(loadResourceURL("files/mouse.PNG"));
-
-        // Scale the image to make the cursor bigger
-        int newCursorSize = 100;  // Adjust this size to make it bigger or smaller
-        Image scaledCursorImage = cursorImage.getScaledInstance(newCursorSize, newCursorSize, Image.SCALE_SMOOTH);
-        
-        // Create a custom cursor with the loaded image, with the hotspot at (0,0)
-        Cursor customCursor = Toolkit.getDefaultToolkit().createCustomCursor(scaledCursorImage, new Point(0, 0), "Custom Cursor");
-        
-        frame.setCursor(customCursor);
+        GameCursor.install(frame);
 
 	    //System.setProperty("sun.java2d.uiScale", "1.0");
 
-	    // Create a panel for buttons and set its layout
-	    JPanel buttonPanel = new JPanel();
+        JPanel buttonPanel = HomeMenuButton.stack();
         loadingButtonPanel = buttonPanel;
-	    buttonPanel.setOpaque(false); // Make the button panel transparent
-	    buttonPanel.setLayout(new GridLayout(2, 1, 0, (int) (cardSize / 275.0 * 55))); // v9.1: first-level menu has Quick Play + Campaign Mode
-
-	    // Define the button titles. v9.1 keeps the base-game options inside Quick Play.
-	    String[] buttonTitles = {"Quick Play", "Campaign Mode", "Continue", "Edit Account", "1-Player", "2-Players", "Back"};
-	    JButton[] buttons = new JButton[buttonTitles.length];
+        String[] buttonTitles = {"Exhibition", "Campaign Mode", "Continue", "Edit Account", "1-Player", "2-Players", "Back"};
+        JButton[] buttons = new JButton[buttonTitles.length];
+        for (int i=0; i<buttonTitles.length; i++) {
+            buttons[i] = new HomeMenuButton(buttonTitles[i], () -> player.playSoundEffect("files/playbutton.MP3"));
+        }
         loadingHomeButtons = buttons;
+        showHomeRootMenu(buttonPanel, buttons);
+        loadingScreen.setLayout(new BorderLayout());
+        loadingScreen.add(buttonPanel, BorderLayout.CENTER);
 
-	    // Define the preferred size for the buttons
-	    int loadingButtonWidth = 400;
-	    int loadingButtonHeight = 100;
-
-	    ImageIcon buttonIcon = new ImageIcon(
-	            new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/blankbutton.PNG")).getImage()
-	                    .getScaledInstance((int) (cardSize / 275.0 * loadingButtonWidth),
-	                            (int) (cardSize / 275.0 * loadingButtonHeight), Image.SCALE_SMOOTH));
-	    ImageIcon buttonHoverIcon = new ImageIcon(
-	            new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/blankbuttonhover.PNG")).getImage()
-	                    .getScaledInstance((int) (cardSize / 275.0 * loadingButtonWidth),
-	                            (int) (cardSize / 275.0 * loadingButtonHeight), Image.SCALE_SMOOTH));
-	    ImageIcon buttonClickedIcon = new ImageIcon(
-	            new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/blankbuttonclicked.PNG")).getImage()
-	                    .getScaledInstance((int) (cardSize / 275.0 * loadingButtonWidth),
-	                            (int) (cardSize / 275.0 * loadingButtonHeight), Image.SCALE_SMOOTH));
-
-	    // Loop through the titles to create buttons
-	    for (int i = 0; i < buttonTitles.length; i++) {
-	        final int index = i;  // Create a final variable to store the index
-
-	        buttons[index] = new JButton(buttonTitles[index]);
-	        buttons[index].setPreferredSize(new Dimension(loadingButtonWidth, loadingButtonHeight)); // Set the preferred size for each button
-
-	        int loadingFontSize = (int)(cardSize/275.0*40);
-	        // Set the button properties
-	        buttons[index].setIcon(buttonIcon);
-	        buttons[index].setFont(new Font("Dialog", Font.BOLD, loadingFontSize));
-	        buttons[index].setForeground(new Color(222, 162, 6));
-	        buttons[index].setHorizontalTextPosition(SwingConstants.CENTER); // Center the text on the image
-	        buttons[index].setFocusPainted(false); // Remove focus border
-	        buttons[index].setContentAreaFilled(false); // Ensure only the image is shown
-	        buttons[index].setBorderPainted(false); // Remove button border
-	        buttons[index].setOpaque(false); // Make the button fully transparent except for the image
-
-	        // Add hover and click effects
-	        buttons[index].addMouseListener(new java.awt.event.MouseAdapter() {
-	            @Override
-	            public void mouseEntered(java.awt.event.MouseEvent evt) {
-	                buttons[index].setIcon(buttonHoverIcon);
-	            }
-
-	            @Override
-	            public void mouseExited(java.awt.event.MouseEvent evt) {
-	                buttons[index].setIcon(buttonIcon);
-	            }
-
-	            @Override
-	            public void mousePressed(java.awt.event.MouseEvent evt) {
-	                buttons[index].setIcon(buttonClickedIcon);
-	                buttons[index].setFont(new Font("Dialog", Font.BOLD, (int)(0.8*loadingFontSize))); // Slightly smaller font on click
-	                player.playSoundEffect("files/playbutton.MP3");
-	            }
-
-	            @Override
-	            public void mouseReleased(java.awt.event.MouseEvent evt) {
-	                buttons[index].setIcon(buttonHoverIcon);
-	                buttons[index].setFont(new Font("Dialog", Font.BOLD, loadingFontSize)); // Restore font size
-	            }
-	        });
-
-	        // Buttons are added by menu state below.
-	    }
-	    
-	    showHomeRootMenu(buttonPanel, buttons);
-	    
-	    // Revalidate and repaint the panel to ensure layout is updated
-	    buttonPanel.revalidate();
-	    buttonPanel.repaint();
-
-	    // Add the button panel to the loading screen, vertically centered.
-        // v9.2: the first-level Quick Play / Campaign Mode menu should sit in the
-        // middle of the screen instead of being pushed toward the bottom.
-	    loadingScreen.setLayout(new GridBagLayout());
-	    GridBagConstraints buttonConstraints = new GridBagConstraints();
-        loadingButtonConstraints = buttonConstraints;
-	    // v9.3: keep the root home buttons close to center, but nudge the menu
-	    // slightly downward so it feels anchored under the title art.
-	    buttonConstraints.insets = new Insets((int) Math.round(cardSize / 275.0 * 55), 0, 0, 0);
-	    buttonConstraints.anchor = GridBagConstraints.CENTER;
-	    buttonConstraints.weightx = 1.0;
-	    buttonConstraints.weighty = 1.0;
-
-	    loadingScreen.add(buttonPanel, buttonConstraints);
-
-
-	    // Pack and set the frame to full-screen mode
-	    frame.pack();
-	    // Check if the system is macOS
-	    if (System.getProperty("os.name").toLowerCase().contains("mac")) {
-	    	// Set the size to the full screen size before toggling fullscreen mode
-	        Dimension screenSize = Toolkit.getDefaultToolkit().getScreenSize();
-	        frame.setSize(screenSize.width, screenSize.height);  // Make sure the frame is sized correctly
-
-	        // Enable full-screen capabilities and toggle full-screen mode
-	        //com.apple.eawt.FullScreenUtilities.setWindowCanFullScreen(frame, true);
-	        //com.apple.eawt.Application.getApplication().requestToggleFullScreen(frame);
-	    } else {
-	        // For non-macOS systems (e.g., Windows), use the regular full-screen method
-	        frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
-	    }
+        // Size the hidden window and its match controls for the display before the first paint.
+        boolean mac = System.getProperty("os.name").toLowerCase().contains("mac");
+        Rectangle launchBounds = frame.getGraphicsConfiguration().getBounds();
+        frame.setBounds(launchBounds);
+        if (!mac) {
+            frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
+        }
+        frame.setBackground(new Color(48, 33, 23));
 	    frame.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
 	    frame.addWindowListener(new WindowAdapter() {
 	        @Override
@@ -663,20 +505,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	            handleMainFrameWindowClosing();
 	        }
 	    });
-	    frame.setVisible(true);
-	    frame.requestFocus();
 
-	    frame.revalidate();
-	    frame.repaint();
-
-		
-		// Get the frame stats
-	 	    
-		int frameWidth = frame.getWidth();
-		int frameHeight = frame.getHeight();
-		
-			    
-		
 		CustomDialog.setGlobalScale(cardSize / 275.0);
 	    CustomDialog.setGlobalPlayer(player);
 	    CustomDialog.setGlobalFontSize((int)(16.0 * (cardSize / 225.0)));
@@ -710,16 +539,23 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	    JScrollPane userPolicies = new JScrollPane(up, ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER,
 	            ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS);
         userPoliciesScrollPane = userPolicies;
-	    userPolicies.getHorizontalScrollBar().setUnitIncrement(100);
+        JScrollBar policyBar = userPolicies.getHorizontalScrollBar();
+        policyBar.setBorder(BorderFactory.createEmptyBorder());
+        policyBar.setOpaque(false);
+        policyBar.setUnitIncrement(100);
+        policyBar.getAccessibleContext().setAccessibleName("Policy hand");
 
-	    // Set the background color to brown
-	    Color brown = new Color(0, 0, 0); // RGB values for a brown color
-	    userPolicies.getViewport().setBackground(brown);
-	    userPolicies.setBackground(brown);
-	    up.setBackground(brown);
+        userPolicies.setBorder(null);
+        userPolicies.setViewportBorder(null);
+        userPolicies.setOpaque(false);
+        userPolicies.getViewport().setOpaque(false);
+        userPolicies.getViewport().setScrollMode(JViewport.SIMPLE_SCROLL_MODE);
 
-	    // Set the preferred size of the JScrollPane
-	    userPolicies.setPreferredSize(new Dimension((int)(cardSize/225.0*3600), (int)(cardSize/225.0*325)));
+        Dimension policyHandSize = up.getPreferredSize();
+        int cardTopGap = ((FlowLayout) up.getLayout()).getVgap();
+        int cardAndBarHeight = cardTopGap + up.scaledCardHeight + policyBar.getPreferredSize().height;
+        userPolicies.setPreferredSize(new Dimension(policyHandSize.width,
+                Math.max(policyHandSize.height, cardAndBarHeight)));
 
 		
 	    
@@ -735,32 +571,18 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		board.setLayout(new GridLayout(1, 7));
 
 		// AI Card Deck, just for visuals
-		double aiCardHeightRatio = 106.0 / 1200.0; // Proportionate height for the AI Cards section
-		double aiCardWidthRatio = 1.0; // Use the full width of the image
-		double aiCardStartXRatio = 0.0; // Start cropping from the very left of the image
-		double aiCardStartYRatio = 0.0; // Start cropping from the very top of the image
-
-		BackgroundPanel ai_cards = new BackgroundPanel(prefix + "files/backgroundfull.PNG", aiCardHeightRatio, aiCardStartYRatio, aiCardWidthRatio, aiCardStartXRatio);
+        JPanel ai_cards = new JPanel();
+        ai_cards.setOpaque(false);
         aiCardsPanel = ai_cards;
         ensureMatchScreenPanel();
+        firstElectionRack = new WonElectionRack(board::zoomCard);
+        secondElectionRack = new WonElectionRack(board::zoomCard);
         matchScreenPanel.add(ai_cards, BorderLayout.NORTH);
 
-		for (int i = 0; i < 5; i++) {
-		    URL imgURL = getClass().getClassLoader().getResource(prefix + "files/aicard.PNG");
-		    ImageIcon icon = new ImageIcon(new ImageIcon(imgURL).getImage().getScaledInstance(
-		            (int) (0.266666667 * cardSize), (int) (0.351111111 * cardSize), Image.SCALE_SMOOTH));
-		    JLabel aicardlabel = new JLabel(icon);
-		    ai_cards.add(aicardlabel);
-		}
+        setOpponentHandSize(5);
 
-		// Height and width ratios for the decks area
-		double deckHeightRatio = 697.0 / 1200.0;
-		deckWidthRatio = 215.0 / 1920.0;
-		double deckStartYRatio = 106.0 / 1200.0;
-		double deckStartXRatio = 0.0; // Start cropping from the left side of the image
-
-		// Using the new constructor with cropping starting from a specific position
-		decks = new BackgroundPanel(prefix + "files/backgroundfull.PNG", deckHeightRatio, deckStartYRatio, deckWidthRatio, deckStartXRatio);
+        decks = new JPanel();
+        decks.setOpaque(false);
 		decks.setPreferredSize(new Dimension((int)(cardSize/225.0*175), (int)(cardSize/225.0*175)));
 
 		// Scale the image for use in the JLabel
@@ -773,34 +595,22 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		JLabel logoLabel = new JLabel(logoIconScaled);
 		
 
-		// Create a BackgroundPanel for the scoreboard, with the image "scoreboard.PNG"
-		BackgroundPanel scoreboardPanel = new BackgroundPanel(prefix + "files/scoreboard.PNG");
-
-		// Set padding around the scoreboardPanel (10px on all sides)
-		scoreboardPanel.setBorder(new EmptyBorder((int)(cardSize/275.0*10), (int)(cardSize/275.0*10), (int)(cardSize/275.0*10), (int)(cardSize/275.0*10)));
-
-		// Create the status JLabel for displaying the score
-		final JLabel status = new JLabel("<html><body>" + election.p1Score() + "<br><br>" + election.p2Score() + "</body></html>", SwingConstants.CENTER);
+        final MatchScoreboard status = new MatchScoreboard();
         statusLabel = status;
+        matchScreenPanel.setScoreboard(status);
+        setLabel(status);
 
-		// Set up the status label (font, color, alignment)
-		status.setFont(new Font("Dialog", Font.BOLD, (int)(cardSize/275.0*20))); // Set font size and style
-		status.setForeground(Color.WHITE); // Set text color to white
-		status.setHorizontalAlignment(SwingConstants.CENTER); // Center the text
-
-		// Add the status label to the scoreboard panel
-		scoreboardPanel.setLayout(new BorderLayout()); // Use BorderLayout to center the label
-		scoreboardPanel.add(status, BorderLayout.CENTER);
-
-		// Create a container to add space around scoreboardPanel
+		// Keep the score display in its original space below the logo.
 		JPanel paddedPanel = new JPanel(new BorderLayout());
-		paddedPanel.setBorder(new EmptyBorder((int)(cardSize/275.0*60), (int)(cardSize/275.0*10), (int)(cardSize/275.0*60), (int)(cardSize/275.0*10))); // Add padding (10px on all sides)
+		int boardInset = Math.max(1, (int) (10 * cardSize / 275.0));
+        int shelfOffset = Math.max(1, Math.round(2f * cardSize / 275));
+        paddedPanel.setBorder(new EmptyBorder(boardInset, boardInset + shelfOffset, boardInset, boardInset - shelfOffset));
 		paddedPanel.setOpaque(false);
-		paddedPanel.add(scoreboardPanel, BorderLayout.CENTER); // Add scoreboardPanel in the center of the padded panel
+		paddedPanel.add(status, BorderLayout.CENTER);
 
-		// Add the padded panel to the decks (instead of directly adding the scoreboardPanel)
+		// Stack the logo and live scoreboard in the left column.
 		decks.add(logoLabel);
-		decks.add(paddedPanel); // Replace scoreboardPanel with paddedPanel
+		decks.add(paddedPanel);
 
         ensureMatchScreenPanel();
         matchScreenPanel.add(decks, BorderLayout.WEST);
@@ -809,19 +619,8 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		decks.setLayout(new GridLayout(2, 1, 0, (int)(cardSize/275.0*10))); // Use 10px vertical gap between components
 
 
-		// Control panel with custom background
-		controlPanelHeightRatio = 697.0 / 1200.0; // Same height ratio as decks
-		controlPanelWidthRatio = 215.0 / 1920.0; // Width ratio for the control panel
-		controlPanelStartYRatio = 106.0 / 1200.0; // Start after AI cards area (same as decks)
-		controlPanelStartXRatio = 1.0 - controlPanelWidthRatio; // Start from the right side
-
-		BackgroundPanel control_panel = new BackgroundPanel(
-		    prefix + "files/backgroundfull.PNG", 
-		    controlPanelHeightRatio, 
-		    controlPanelStartYRatio, 
-		    controlPanelWidthRatio, 
-		    controlPanelStartXRatio
-		);
+        JPanel control_panel = new JPanel();
+        control_panel.setOpaque(false);
         controlPanel = control_panel;
 		
 		control_panel.setLayout(new GridBagLayout()); // Set layout after initializing the panel
@@ -834,40 +633,18 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 		
 		user_cards.setPreferredSize(new Dimension((int)(cardSize/225.0*600), (int)(cardSize/225.0*325)));
-		aiCardHeightRatio = 106.0 / 1200.0; // Proportionate height for the AI Cards section
 		
 		// Control Panel Height (to scale buttons)
 		int userCardHeight = (int)(cardSize/225.0*325);
 		int aiCardHeight = (int) ai_cards.getPreferredSize().getHeight();
-		int control_panel_height = frameHeight - userCardHeight - aiCardHeight;
+		int control_panel_height = launchBounds.height - userCardHeight - aiCardHeight;
 		
 		
 		// Get the exact dimensions of the button
 		int buttonWidth = (int)(193.0/275.0*cardSize);
 		int buttonHeight = (int)(119.0/697.0*control_panel_height);
 				
-		// Play button: Where most of the real action happens
-		final JButton play = new JButton();
-
-		// Set the button preferences
-		play.setContentAreaFilled(false);
-		play.setPreferredSize(new Dimension(buttonWidth, buttonHeight));
-		play.setBorderPainted(false);
-
-		// Load the initial icons
-		ImageIcon playIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/play.PNG"));
-		ImageIcon playHoverIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/playhover.PNG"));
-		ImageIcon playClickIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/playclicked.PNG"));
-		
-		// Scale the icons to fit exactly within the button dimensions
-		play.setIcon(new ImageIcon(playIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-		play.setRolloverIcon(new ImageIcon(playHoverIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-		play.setPressedIcon(new ImageIcon(playClickIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Revalidate and repaint to apply the changes
-		play.revalidate();
-		play.repaint();
-		
+		final JButton play = new GameplayRailButton("Play", buttonWidth, buttonHeight);
 		play.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				// Play the button click sound
@@ -875,6 +652,9 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		        if (activeCampaignMatchResultSent) {
 		            return;
 		        }
+		        (swapmode ? up : user_cards).cancelFan();
+		        matchScreenPanel.openingDeal.finish();
+		        matchScreenPanel.playerSlide.finish();
 		        board.unzoom();
 		        clearKeyboardSelection();
 		        
@@ -892,7 +672,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 				} else {
 					if (!twoplayermode) {
-						// election.printGameState();
+						matchScreenPanel.finishNow();
 
 						election.getPlayer1().draw(election.getPlayer1PresidentDeck());
 						election.getPlayer1().drawPols(election.getPol());
@@ -904,22 +684,12 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 						election.player2PlayCard(cpuplay);
 						election.pinAIPolicies(ai.playPolicies(cpuplay, election.getPol()));
 
-						
-
-						election.playRound(election.getPlayer1Card(), election.getPinned1(), cpuplay,
-								election.getPinned2());
-						
-						board.flipCPU();
-						board.draw();
-						
-						election.finishRound();
-
 					} else {
 						if (election.getTurn()) {
-							election.flipPlayer();
-							user_cards.hideCards(4);
-							up.hideCards();
-							board.draw();
+							coverLocalHands();
+                            election.flipPlayer();
+                            setOpponentHandSize(election.getPlayer1().getHand().size());
+                            board.draw();
 							CustomDialog.showCustomDialog(
 								    frame,
 								    "Please pass the computer to Player 2.",  // The message
@@ -932,9 +702,9 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 							user_cards.paintCards();
 							up.paintCards();
 							board.draw();
+                            return;
 						} else {
-							user_cards.hideCards(4);
-							up.hideCards();
+							coverLocalHands();
 							board.flipUser();
 							board.draw();
 							CustomDialog.showCustomDialog(
@@ -954,131 +724,49 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 							election.getPlayer1().draw(election.getPlayer1PresidentDeck());
 							election.getPlayer1().drawPols(election.getPol());
 
-
-							election.playRound(election.getPlayer1Card(), election.getPinned1(),
-									election.getPlayer2Card(), election.getPinned2());
-							
-							board.flipCPU();
-							board.draw();
-							
-							election.finishRound();
-							election.flipPlayer();
 						}
 					}
 
-					if (!twoplayermode || election.getTurn()) {
-						setLabel(status);
-						status.repaint();
-						// Display the initial dialog with the first line and an option to show details
-						int result = CustomDialog.showCustomDialog(
-						    frame,
-						    election.getMessage().split("\n", 2)[0],  // Get only the first line of the message
-						    null,  // Title of the dialog
-						    new String[] { "Ok", "Details" },  // "Ok" and "Details" buttons
-						    "round",  // Dialog type indicating it's a round result
-						    0.5,
-						    1.0,
-						    -450
-						);
+					showPlayedRoundResult();
 
-						// If "Details" is clicked (result == 1), show remaining message
-						if (result == 1) {
-						    CustomDialog.showCustomDialog(
-						        frame,
-						        election.getMessage(),  // Show remaining details
-						        null,
-						        new String[] { "Ok" },
-						        "round",
-						        1.0,
-						        1.0,
-						        275
-						    );
-						}
-						
-						if (election.getAchievement() != null) {
-							JOptionPane.showMessageDialog(frame, election.getAchievement());
-						}
+					if (isActiveCampaignMatch() && election.getAchievement() != null) {
+						CustomDialog.showCustomDialog(frame, election.getAchievement(), "Achievement",
+						        new String[] { "Ok" }, "settings", 0.6, 1.0);
+					}
 
-						if (election.checkWinner() == 1) {
-							CustomDialog.showCustomDialog(
-								    frame,
-								    election.getPlayer1().getName() + " has won!!! " + election.finalScore(true),  // The message from the election object
-								    null,  // Title of the dialog
-								    new String[] { "Ok" },  // Single "Ok" button directly in the method call
-								    "round"  // Dialog type indicating it's a round result
-								);
-                            if (isActiveCampaignMatch()) {
-                                finishActiveCampaignMatch(false);
-                                return;
-                            }
-							if (twoplayermode) {
-								CustomDialog.showCustomDialog(
-									    frame,
-									    "Please pass the computer to Player 1.",  // The message
-									    "files/roundtitle.PNG",  // Title of the dialog
-									    new String[] { "Ok" },  // The three options
-									    "settings",  // Type indicating it's a resign menu
-									    0.5,  // Height ratio
-									    1  // Width ratio
-									);
-							}
+					int matchWinner = election.checkWinner();
+					if (matchWinner != 0) {
+						boolean playerOneWon = matchWinner == 1;
+						if (isActiveCampaignMatch()) {
+							finishActiveCampaignMatch(false);
+							return;
+						}
+                        Player first = election.getPlayer1();
+                        Player second = election.getPlayer2();
+                        MatchEdition edition = new MatchEdition(first.getName(), second.getName(), election.aiDifficulty,
+                                twoplayermode, first.getWins(), second.getWins(), election.snapshotObjectives());
+                        matchScreenPanel.electionCards.finish();
+                        setLabel(status);
+                        ClassicNewspaperDialog.show(frame, edition,
+                                (width, height) -> getScaledCardIcon(edition.decidingCard, width, height));
+						if (playerOneWon) {
 							cumulativeWins++;
-							cumulativeGames++;
-							election.reset(deckSet, null, 0.0, 5);
-							user_cards.reset();
-							up.reset();
-							board.reset();
-							setLabel(status);
-							status.repaint();
-						} else if (election.checkWinner() == 2) {
-							CustomDialog.showCustomDialog(
-								    frame,
-								    election.getPlayer2().getName() + " has won!!! " + election.finalScore(false),  // The message from the election object
-								    null,  // Title of the dialog
-								    new String[] { "Ok" },  // Single "Ok" button directly in the method call
-								    "round"  // Dialog type indicating it's a round result
-								);
-                            if (isActiveCampaignMatch()) {
-                                finishActiveCampaignMatch(false);
-                                return;
-                            }
-							if (twoplayermode) {
-								CustomDialog.showCustomDialog(
-									    frame,
-									    "Please pass the computer to Player 1.",  // The message
-									    "files/roundtitle.PNG",  // Title of the dialog
-									    new String[] { "Ok" },  // The three options
-									    "settings",  // Type indicating it's a resign menu
-									    0.5,  // Height ratio
-									    1  // Width ratio
-									);
-							}
-							cumulativeGames++;
-							election.reset(deckSet, null, 0.0, 5);
-							user_cards.reset();
-							up.reset();
-							board.reset();
-							setLabel(status);
-							status.repaint();
-						} else {
-							election.player1PlayCard(null);
-							election.player2PlayCard(null);
-							board.flipCPU();
-							board.draw();
-							if (twoplayermode) {
-								CustomDialog.showCustomDialog(
-									    frame,
-									    "Please pass the computer to Player 1.",  // The message
-									    "files/roundtitle.PNG",  // Title of the dialog
-									    new String[] { "Ok" },  // The three options
-									    "settings",  // Type indicating it's a resign menu
-									    0.5,  // Height ratio
-									    1  // Width ratio
-									);
-							}
-							user_cards.paintCards();
-							up.paintCards();
 						}
+						cumulativeGames++;
+						election.reset(deckSet, null, 0.0, 5);
+						showRestartedClassicMatch(twoplayermode);
+					} else {
+						election.player1PlayCard(null);
+						election.player2PlayCard(null);
+						board.flipCPU();
+						board.draw();
+                            board.electionSlot.setPending(true);
+						if (twoplayermode) {
+							passBackToFirstPlayer();
+						}
+						user_cards.paintCards();
+						up.paintCards();
+                            dealRoundCards(false);
 					}
 				}
 			}
@@ -1090,28 +778,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		gbc.weighty = 1.0;
 		control_panel.add(play, gbc);
 
-		// Load the resign icon and hover icon
-		ImageIcon resignIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/resign.PNG"));
-		ImageIcon resignHoverIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/resignhover.PNG"));
-		ImageIcon resignClickIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/resignclicked.PNG"));
-
-		// Create the reset button with the resign icon scaled to buttonWidth and buttonHeight
-		final JButton reset = new JButton(new ImageIcon(resignIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set the rollover icon to the hover image, scaled to buttonWidth and buttonHeight
-		reset.setRolloverIcon(new ImageIcon(resignHoverIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set the pressed icon to the clicked image, scaled to buttonWidth and buttonHeight
-		reset.setPressedIcon(new ImageIcon(resignClickIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set button preferences
-		reset.setContentAreaFilled(false); // Remove default button background
-		reset.setBorderPainted(false);     // Remove button border
-
-		// Set the preferred size of the button to buttonWidth and buttonHeight
-		reset.setPreferredSize(new Dimension(buttonWidth, buttonHeight)); // Set preferred size
-
-		
+		final JButton reset = new GameplayRailButton("Resign", buttonWidth, buttonHeight);
 		reset.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				player.playSoundEffect(prefix + "files/playbutton.MP3");
@@ -1124,234 +791,121 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 					return;
 				}
 				
-				if (!askToResign) {
-					cumulativeGames++;
-					election.reset(deckSet, null, 0.0, 5);
-					setLabel(status);
-					status.repaint();
-					user_cards.reset();
-					up.reset();
-					board.reset();
-				} else {
-					int resignChoice = CustomDialog.showCustomDialog(
-						    frame,
-						    "Are you sure you would like to resign?",  // The message
-						    "files/resigntitle.PNG",  // Title of the dialog
-						    new String[] { "Yes (don't ask)", "Yes", "No" },  // The three options
-						    "resign",  // Type indicating it's a resign menu
-						    0.75,  // Height ratio
-						    1  // Width ratio
-						);
-					if (resignChoice == 0 || !askToResign || resignChoice == 1) {
-						CustomDialog.showCustomDialog(
-							    frame,
-							    "You have resigned. " + election.finalScore(false),  // The message
-							    "files/resigntitle.PNG",  // Title of the dialog
-							    new String[] { "Ok" },  // Single "Ok" button directly in the method call
-							    "resign",  // Type indicating it's a resign menu
-							    0.75,  // Height ratio
-							    1  // Width ratio
-							);
-						if (resignChoice == 0) {
-							askToResign = !askToResign;
-						}
-						cumulativeGames++;
-						election.reset(deckSet, null, 0.0, 5);
-						setLabel(status);
-						status.repaint();
-						user_cards.reset();
-						up.reset();
-						board.reset();
-					}
-				}
+				boolean firstPlayerWon = twoplayermode && !election.getTurn();
+                if (askToResign) {
+                    int choice = CustomDialog.showCustomDialog(frame, "Are you sure you would like to resign?",
+                            "files/resigntitle.PNG", new String[] { "Yes (don't ask)", "Yes", "No" },
+                            "resign", 0.75, 1);
+                    if (choice != 0 && choice != 1) return;
+                    if (choice == 0) askToResign = false;
+                    String outcome = "You have resigned. ";
+                    if (twoplayermode) {
+                        String winner = firstPlayerWon ? election.getPlayer1().getName() : election.getPlayer2().getName();
+                        outcome = election.getActivePlayer().getName() + " has resigned. " + winner + " wins. ";
+                    }
+                    CustomDialog.showCustomDialog(frame, outcome + election.finalScore(firstPlayerWon),
+                            "files/resigntitle.PNG", new String[] { "Ok" }, "resign", 0.75, 1);
+                }
+                if (firstPlayerWon) cumulativeWins++;
+                cumulativeGames++;
+                election.reset(deckSet, null, 0.0, 5);
+                showRestartedClassicMatch(firstPlayerWon);
 			}
 		});
 		gbc.gridy = 3;
 		control_panel.add(reset, gbc);
 
-		// Load the help icon and hover icon
-		ImageIcon helpIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/help.PNG"));
-		ImageIcon helpHoverIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/helphover.PNG"));
-		ImageIcon helpClickIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/helpclicked.PNG"));
-
-		// Create the help button with the help icon scaled to buttonWidth and buttonHeight
-		final JButton help = new JButton(new ImageIcon(helpIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set the rollover icon to the hover image, scaled to buttonWidth and buttonHeight
-		help.setRolloverIcon(new ImageIcon(helpHoverIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set the pressed icon to the clicked image, scaled to buttonWidth and buttonHeight
-		help.setPressedIcon(new ImageIcon(helpClickIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set button preferences
-		help.setContentAreaFilled(false); // Remove default button background
-		help.setBorderPainted(false);     // Remove button border
-		help.setPreferredSize(new Dimension(buttonWidth, buttonHeight)); // Set preferred size
-
-
+		final JButton help = new GameplayRailButton("Help", buttonWidth, buttonHeight);
 		help.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				player.playSoundEffect(prefix + "files/playbutton.MP3");
 
-				int helpMode = CustomDialog.showCustomDialog(
+                if (!election.isCampaignMatchMode()) {
+                    int choice = CustomDialog.showCustomDialog(frame, "What would you like help with?",
+                            "files/helptitle.PNG", new String[] { "Hint", "Instructions" }, "help");
+                    if (choice == 0) {
+                        CustomDialog.showCustomDialog(frame, election.getHint(), "files/helptitle.PNG",
+                                new String[] { "Ok" }, "help");
+                    }
+                    if (choice != 1) return;
+                }
+
+				CustomDialog.showCustomDialog(
 					    frame,
-					    "What would you like help with?",  // The message
+					    "Welcome to Campaign Clash! First, I will explain how to play the game in short, and then we'll dive into the details of each card. \n" +
+					    "Simply put, each round, there is a certain election chosen. You draw 5 Candidate cards and 15 Policy cards, \n" +
+					    "and based on traits or policies desired by the election, you have to play your best combo of these cards. A new election is chosen each round\n" +
+					    "and the game is best-of-five.\n" +
+					    "Right-click a face-up card to inspect it. Click the enlarged card to return.",
 					    "files/helptitle.PNG",  // Title of the dialog
-					    new String[] { "Hint", "Instructions" },  // Options for Card Info and Instructions
-					    "help",  // Type indicating it's a help menu
-					    1.0,  // Height ratio
-					    1.0   // Width ratio
+					    new String[] { "Ok" },  // Single "Ok" button
+					    "help",  // Type indicating it's a help dialog
+					    1.5,  // Height ratio
+					    1.5   // Width ratio
 					);
 
+				CustomDialog.showCustomDialog(
+					    frame,
+					    "The first type of card is an ELECTION CARD. There is one for each US election historically. In the 'Context' section, the election will imply what attributes\n" +
+					    "to focus on, or what policies are important that year. Each election has 2 'desired attributes' from the President cards,\n" +
+					    "1 'main' policy issue, and two 'side' policy issues. The details of scoring will be explained last.\n" +
+					    "Finally, each election has a 'swing region', and if your President is from the same region, you receive a bonus.",
+					    "files/helptitle.PNG",  // Title of the dialog
+					    new String[] { "Ok" },  // Single "Ok" button
+					    "help",  // Type indicating it's a help dialog
+					    1.5,  // Height ratio
+					    1.5   // Width ratio
+					);
 
-				if (helpMode == 1) {
-					CustomDialog.showCustomDialog(
-						    frame,
-						    "Welcome to Campaign Clash! First, I will explain how to play the game in short, and then we'll dive into the details of each card. \n" +
-						    "Simply put, each round, there is a certain election chosen. You draw 5 Candidate cards and 15 Policy cards, \n" +
-						    "and based on traits or policies desired by the election, you have to play your best combo of these cards. A new election is chosen each round\n" +
-						    "and the game is best-of-five.\n" +
-						    "Now, we'll look at each type of card.",
-						    "files/helptitle.PNG",  // Title of the dialog
-						    new String[] { "Ok" },  // Single "Ok" button
-						    "help",  // Type indicating it's a help dialog
-						    1.5,  // Height ratio
-						    1.5   // Width ratio
-						);
+				CustomDialog.showCustomDialog(
+					    frame,
+					    "The next type of card is a PRESIDENT CARD. They are a combination of all US presidents, and other prominent political figures. These cards have quite a decent amount of information.\n" +
+					    "First, each president has 4 attributes, EXP, INFL, POL, and NAM. Each election year will desire 2 of these attributes, \n" +
+					    "and the attributes are rated 1-10, with 5 being average. Here's what they mean: \n" +
+					    "Experience (EXP): How long the candidate has been involved in politics, and their highest office.\n" +
+					    "Influence (INFL): How well a candidate can convince and sway people, and other personality aspects like leadership, charisma, etc.\n" +
+					    "Policy (POL): How well-versed the candidate is in ideas and policy, and their general intelligence.\n" +
+					    "Name Recognition (NAM): How well-known the candidate is to the general public, including outside of political life.\n" +
+					    "The cards have a little more information. One of them is their home region, giving a bonus if this matches the election's swing region.\n" +
+					    "Also, the cards show the candidate's ideology. These are used to get bonuses if the policies played 'match' the candidate's ideology.\n" +
+					    "Finally, each candidate also has a 'Marquee Policy', which always gives them a bonus if paired with the candidate.",
+					    "files/helptitle.PNG",  // Title of the dialog
+					    new String[] { "Ok" },  // Single "Ok" button
+					    "help",  // Type indicating it's a help dialog
+					    1.5,  // Height ratio
+					    1.5   // Width ratio
+					);
 
-						CustomDialog.showCustomDialog(
-						    frame,
-						    "The first type of card is an ELECTION CARD. There is one for each US election historically. In the 'Context' section, the election will imply what attributes\n" +
-						    "to focus on, or what policies are important that year. Each election has 2 'desired attributes' from the President cards,\n" +
-						    "1 'main' policy issue, and two 'side' policy issues. The details of scoring will be explained last.\n" +
-						    "Finally, each election has a 'swing region', and if your President is from the same region, you receive a bonus.",
-						    "files/helptitle.PNG",  // Title of the dialog
-						    new String[] { "Ok" },  // Single "Ok" button
-						    "help",  // Type indicating it's a help dialog
-						    1.5,  // Height ratio
-						    1.5   // Width ratio
-						);
-
-						CustomDialog.showCustomDialog(
-						    frame,
-						    "The next type of card is a PRESIDENT CARD. They are a combination of all US presidents, and other prominent political figures. These cards have quite a decent amount of information.\n" +
-						    "First, each president has 4 attributes, EXP, INFL, POL, and NAM. Each election year will desire 2 of these attributes, \n" +
-						    "and the attributes are rated 1-10, with 5 being average. Here's what they mean: \n" +
-						    "Experience (EXP): How long the candidate has been involved in politics, and their highest office.\n" +
-						    "Influence (INFL): How well a candidate can convince and sway people, and other personality aspects like leadership, charisma, etc.\n" +
-						    "Policy (POL): How well-versed the candidate is in ideas and policy, and their general intelligence.\n" +
-						    "Name Recognition (NAM): How well-known the candidate is to the general public, including outside of political life.\n" +
-						    "The cards have a little more information. One of them is their home region, giving a bonus if this matches the election's swing region.\n" +
-						    "Also, the cards show the candidate's ideology. These are used to get bonuses if the policies played 'match' the candidate's ideology.\n" +
-						    "Finally, each candidate also has a 'Marquee Policy', which always gives them a bonus if paired with the candidate.",
-						    "files/helptitle.PNG",  // Title of the dialog
-						    new String[] { "Ok" },  // Single "Ok" button
-						    "help",  // Type indicating it's a help dialog
-						    1.5,  // Height ratio
-						    1.5   // Width ratio
-						);
-
-						CustomDialog.showCustomDialog(
-						    frame,
-						    "Last, here is the specific breakdown of the scoring for each round: \n" +
-						    "First, add the two key attributes of the president card, based on the desired attributes of the election.\n" +
-						    "You get 3 points if one of your policies is the main issue, and 2 for either of the side issues.\n" +
-						    "For each policy that matches the president's ideology, you get 2 points.\n" +
-						    "If you played the president's Marquee Policy, you get 3 points (If marquee is non-ideology, 1 ideology match point is given).\n" +
-						    "Finally, you get 3 points if your candidate's region is the same as the swing region.\n" +
-						    "Whichever player has the highest round score wins, and best-of-five wins it all.\n" +
-						    "In case of a tie, the first tiebreaker is the sum of the candidate's attributes, then just chosen randomly.\n" +
-						    "Good luck!",
-						    "files/helptitle.PNG",  // Title of the dialog
-						    new String[] { "Ok" },  // Single "Ok" button
-						    "help",  // Type indicating it's a help dialog
-						    1.5,  // Height ratio
-						    1.5   // Width ratio
-						);
-
-
-				} else if (helpMode == 0) {
-					String hint = election.getHint();
-					CustomDialog.showCustomDialog(
-					        frame,              // Parent frame
-					        hint,               // The hint message
-					        "files/helptitle.PNG",             // Title of the dialog
-					        new String[] { "Ok" },  // Single "Ok" button
-					        "help",             // Type indicating it's a help menu
-					        1.0,                // Height ratio
-					        1.0                 // Width ratio
-					    );
-				}
-
-				/* Card info mode, needs work
-				} else if (helpMode == 0) {
-					cardInfoMode = !cardInfoMode;
-					board.draw();
-					user_cards.paintCards();
-				}
-				*/
+				CustomDialog.showCustomDialog(
+					    frame,
+					    "Last, here is the specific breakdown of the scoring for each round: \n" +
+					    "First, add the two key attributes of the president card, based on the desired attributes of the election.\n" +
+					    "You get 3 points if one of your policies is the main issue, and 2 for either of the side issues.\n" +
+					    "For each policy that matches the president's ideology, you get 2 points.\n" +
+					    "If you played the president's Marquee Policy, you get 3 points (If marquee is non-ideology, 1 ideology match point is given).\n" +
+					    "Finally, you get 3 points if your candidate's region is the same as the swing region.\n" +
+					    "Whichever player has the highest round score wins, and best-of-five wins it all.\n" +
+					    "In case of a tie, the first tiebreaker is the sum of the candidate's attributes, then just chosen randomly.\n" +
+					    "Good luck!",
+					    "files/helptitle.PNG",  // Title of the dialog
+					    new String[] { "Ok" },  // Single "Ok" button
+					    "help",  // Type indicating it's a help dialog
+					    1.5,  // Height ratio
+					    1.5   // Width ratio
+					);
 			}
 		});
 		gbc.gridy = 1;
 		control_panel.add(help, gbc);
 
-		// Load the icons for both modes
-		ImageIcon policiesIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/policies.PNG"));
-		ImageIcon policiesHoverIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/policieshover.PNG"));
-		ImageIcon presidentsIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/presidents.PNG"));
-		ImageIcon presidentsHoverIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/presidentshover.PNG"));
-		ImageIcon policiesClickIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/policiesclicked.PNG"));
-		ImageIcon presidentsClickIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/presidentsclicked.PNG"));
-
-		// Pre-scale all icons during initialization using buttonWidth and buttonHeight
-		ImageIcon policiesIconScaled = new ImageIcon(policiesIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH));
-		ImageIcon policiesHoverIconScaled = new ImageIcon(policiesHoverIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH));
-		ImageIcon policiesClickIconScaled = new ImageIcon(policiesClickIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH));
-		ImageIcon presidentsIconScaled = new ImageIcon(presidentsIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH));
-		ImageIcon presidentsHoverIconScaled = new ImageIcon(presidentsHoverIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH));
-		ImageIcon presidentsClickIconScaled = new ImageIcon(presidentsClickIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH));
-
-		// Create the swap button with initial policies icon
-		final JButton swap = new JButton();
-
-		// Set button preferences
-		swap.setContentAreaFilled(false); // Remove default button background
-		swap.setBorderPainted(false); // Remove button border
-		swap.setPreferredSize(new Dimension(buttonWidth, buttonHeight)); // Set preferred size
-
-		// Initialize the button to start with the "policies" icon and add the initial component
-		swap.setIcon(policiesIconScaled);
-		swap.setRolloverIcon(policiesHoverIconScaled);
-		swap.setPressedIcon(policiesClickIconScaled);
-
-        ensureMatchScreenPanel();
+		// Warm the reverse face before showing the opening hand.
+		handSwitch = new GameplayRailButton("Presidents", buttonWidth, buttonHeight);
         setMatchBottomComponent(user_cards);
 
-		swap.addActionListener(new ActionListener() {
+		handSwitch.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				player.playSoundEffect(prefix + "files/playbutton.MP3");
-				clearKeyboardSelection();
-
-				if (!swapmode) {
-					// Switch to policies view
-					swap.setIcon(presidentsIconScaled);
-		            swap.setRolloverIcon(presidentsHoverIconScaled);
-		            swap.setPressedIcon(presidentsClickIconScaled);
-                    setMatchBottomComponent(userPolicies);
-					
-					swapmode = true;
-				} else {
-					// Switch to presidents view
-					swap.setIcon(policiesIconScaled);
-		            swap.setRolloverIcon(policiesHoverIconScaled);
-		            swap.setPressedIcon(policiesClickIconScaled);
-                    setMatchBottomComponent(user_cards);
-					swapmode = false;
-				}
-				user_cards.paintCards();
-				up.paintCards();
-				frame.revalidate();
-				frame.repaint();
+				switchPlayerHand();
 			}
 		});
 
@@ -1359,26 +913,9 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 
 		gbc.gridy = 4;
-		control_panel.add(swap, gbc);
+		control_panel.add(handSwitch, gbc);
 		
-		// Load the settings icon and hover icon
-		ImageIcon settingsIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/settings.PNG"));
-		ImageIcon settingsHoverIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/settingshover.PNG"));
-		ImageIcon settingsClickedIcon = new ImageIcon(getClass().getClassLoader().getResource(prefix + "files/settingsclicked.PNG"));
-
-		// Create the stats button with the settings icon
-		final JButton settings = new JButton(new ImageIcon(settingsIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set the rollover icon to the hover image
-		settings.setRolloverIcon(new ImageIcon(settingsHoverIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-		settings.setPressedIcon(new ImageIcon(settingsClickedIcon.getImage().getScaledInstance(buttonWidth, buttonHeight, Image.SCALE_SMOOTH)));
-
-		// Set button preferences
-		settings.setContentAreaFilled(false); // Remove default button background
-		settings.setBorderPainted(false);     // Remove button border
-		settings.setPreferredSize(new Dimension(buttonWidth, buttonHeight)); // Set preferred size
-
-
+		final JButton settings = new GameplayRailButton("Settings", buttonWidth, buttonHeight);
 		settings.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				player.playSoundEffect(prefix + "files/playbutton.MP3");
@@ -1422,6 +959,8 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 				    // Check if playername is not empty before updating
 				    if (!playername.trim().isEmpty()) {
 				        election.nameActivePlayer(playername);
+                        WonElectionRack rack = election.getTurn() ? firstElectionRack : secondElectionRack;
+                        rack.setOwner(election.getActivePlayer().getName());
 				    }
 				    
 				    setLabel(status);
@@ -1461,7 +1000,8 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 				// Change Deck
 				if (settingToChange == 2) {
-					String[] cardDecks = { "Standard", "Expanded", "Full", "Custom" };
+					boolean passToFirst = twoplayermode && !election.getTurn();
+                    String[] cardDecks = { "Standard", "Expanded", "Full", "Custom" };
 					int deck = CustomDialog.showCustomDialog(
 					    frame,
 					    "Choose the game deck:",  // The message
@@ -1470,7 +1010,8 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 					    "settings"  // Type indicating it's a settings menu
 					);
 
-					if (deck == 0) {
+					if (deck < 0) return;
+                    if (deck == 0) {
 						election.reset("standard", null, 0.0, 5);
 						deckSet = "standard";
 					}
@@ -1537,6 +1078,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 							deckSet = "standard";
 						}
 					}
+                    showRestartedClassicMatch(passToFirst);
 				}
 
 				
@@ -1604,71 +1146,12 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 				
 				// Audio Settings
 				if (settingToChange == 5) {
-				    int audioChoice;  // No need to initialize it with -1 here
-				    do {  // Use a do-while loop to ensure the dialog shows at least once
-				    	// Display track name or "Muted" if audio is muted
-				        String currentTrackMessage = player.isMuted() ? "Muted" : "Current track: " + player.getCurrentTrackName();
-				        String muteLabel = player.isMuted() ? "Unmute" : "Mute";
-				        
-				        String[] audioOptions = { "Previous Track", "Next Track", muteLabel, "Ok" };
-				        
-				        // Show the dialog with the current track name or "Muted"
-				        audioChoice = CustomDialog.showCustomDialog(
-				            frame,
-				            currentTrackMessage,  // Display the current track name or "Muted"
-				            prefix + "files/settingstitle.PNG",
-				            audioOptions,
-				            "settings"
-				        );
-
-				        System.out.println("Audio choice made: " + audioChoice);  // Debug line
-
-				        switch (audioChoice) {
-				            case 0:  // Previous Track option
-				                System.out.println("Attempting to play previous track.");
-				                player.playPreviousTrack();  // Call a method to go to the previous track
-				                break;
-				            case 1:  // Next Track option
-				                System.out.println("Attempting to play next track.");
-				                player.playNextTrack();  // Call a method to go to the next track
-				                break;
-				            case 2:  // Mute/Unmute option
-				                System.out.println("Attempting to mute/unmute audio.");
-				                player.toggleMute();  // Toggle mute/unmute
-				                break;
-				            case 3:  // Ok option
-				                System.out.println("Ok pressed, closing dialog.");
-				                break;
-				            case -1:  // X button (window close)
-				                System.out.println("Dialog closed with X button.");
-				                break;
-				            default:
-				                System.out.println("Unexpected option selected.");
-				                break;
-				        }
-				    } while (audioChoice != 3 && audioChoice != -1);  // Continue until "Ok" (3) or "X" (-1) is pressed
+				    GameAudioManager.showAudioSettingsDialog(
+				            frame, prefix + "files/settingstitle.PNG"
+				    );
 				}
-
-
-
-
-
-
-
 
 				
-				if (settingToChange == 2) {
-					// How to handle this right?
-					if (election.p2w > 0) {
-						cumulativeGames++;
-					}
-					election.reset(deckSet, null, 0.0, 5);
-					setLabel(status);
-					status.repaint();
-					user_cards.reset();
-					up.reset();
-					board.reset();
-				}
 				
 
 			}
@@ -1680,7 +1163,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		bindButtonShortcut(frame, KeyEvent.VK_R, "pressResignButton", reset);
 		bindButtonShortcut(frame, KeyEvent.VK_H, "pressHelpButton", help);
 		bindButtonShortcut(frame, KeyEvent.VK_S, "pressSettingsButton", settings);
-		bindButtonShortcut(frame, KeyEvent.VK_P, "pressSwapButton", swap);
+		bindButtonShortcut(frame, KeyEvent.VK_P, "pressSwapButton", handSwitch);
 		bindGameKeyboardAction(frame, KeyEvent.VK_LEFT, "selectPreviousCard", new Runnable() {
 		    @Override
 		    public void run() {
@@ -1734,10 +1217,6 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 		// Update JLabel components recursively within the frame
 		//updateFonts(frame, initialFont);
-
-		// Update JOptionPane font
-		//UIManager.put("OptionPane.messageFont", initialFont);
-		//UIManager.put("OptionPane.buttonFont", initialFont);
 
 	    //user_cards.hideCards(5);
 		
@@ -1823,15 +1302,6 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		    		board.draw();
 		    		setLabel(status);
 		    				
-		    		deckWidthRatio = (double) decks.getWidth() / (double) frameWidth;
-		    		decks.setBackgroundImage(prefix + "files/backgroundfull.PNG", deckHeightRatio, deckStartYRatio, deckWidthRatio, deckStartXRatio);
-
-		    		controlPanelWidthRatio = (double) control_panel.getWidth()/(double) frameWidth;
-		    		controlPanelStartXRatio = 1.0 - controlPanelWidthRatio; // Start from the right side
-		    		control_panel.setBackgroundImage(prefix + "files/backgroundfull.PNG", controlPanelHeightRatio, controlPanelStartYRatio, controlPanelWidthRatio, controlPanelStartXRatio);
-		    		
-		    		board.setRefs((double)(decks.getWidth()), (double)(frameWidth));
-		    		
                     showGameplayPanelsForClassicMatch();
 		    	    
 		    		/*
@@ -1890,6 +1360,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 			        1.0, // Height ratio (adjust if needed)
 			        1.0  // Width ratio (adjust if needed)
 			);
+			if (loginAccountOption < 0 || accountList == null) return;
 			// Continue as the selected account
 			if (loginAccountOption > 0) {
 				// First, pull the account settings.
@@ -1968,6 +1439,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 					    1.0, 
 					    1.0
 					);
+				if (editAccountOption < 0) return;
 				// Delete Account
 				if (editAccountOption == 0) {
 					// First, choose which account to delete
@@ -1980,6 +1452,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 						    1.0, 
 						    1.0
 						);
+					if (deleteOption <= 0) return;
 					String acctToDelete = accountList[deleteOption];
 					// Delete the account. This function doesn't work either, it deletes the first
 					// line
@@ -2031,6 +1504,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 							    1.0
 							);
 
+						if (editOption <= 0) return;
 						newAcctName = accountList[editOption];
 					} else {
 						// Choose new settings
@@ -2244,15 +1718,6 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
     		board.draw();
     		setLabel(status);
     				
-    		deckWidthRatio = (double) decks.getWidth() / (double) frameWidth;
-    		decks.setBackgroundImage(prefix + "files/backgroundfull.PNG", deckHeightRatio, deckStartYRatio, deckWidthRatio, deckStartXRatio);
-
-    		controlPanelWidthRatio = (double) control_panel.getWidth()/(double) frameWidth;
-    		controlPanelStartXRatio = 1.0 - controlPanelWidthRatio; // Start from the right side
-    		control_panel.setBackgroundImage(prefix + "files/backgroundfull.PNG", controlPanelHeightRatio, controlPanelStartYRatio, controlPanelWidthRatio, controlPanelStartXRatio);
-    		
-    		board.setRefs((double)(decks.getWidth()), (double)(frameWidth));
-    		
             showGameplayPanelsForClassicMatch();
 		}
 		    });
@@ -2267,9 +1732,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		buttons[4].addActionListener(new ActionListener() {
 		    @Override
 		    public void actionPerformed(ActionEvent e) {					
-		    		if (loginMode == 3) {
-		    			twoplayermode = true;
-		    		}
+		    		twoplayermode = false;
 
 		    		// Name Player 1
 		    		String playername = "Player 1";
@@ -2411,15 +1874,6 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		    		board.draw();
 		    		setLabel(status);
 		    				
-		    		deckWidthRatio = (double) decks.getWidth() / (double) frameWidth;
-		    		decks.setBackgroundImage(prefix + "files/backgroundfull.PNG", deckHeightRatio, deckStartYRatio, deckWidthRatio, deckStartXRatio);
-
-		    		controlPanelWidthRatio = (double) control_panel.getWidth()/(double) frameWidth;
-		    		controlPanelStartXRatio = 1.0 - controlPanelWidthRatio; // Start from the right side
-		    		control_panel.setBackgroundImage(prefix + "files/backgroundfull.PNG", controlPanelHeightRatio, controlPanelStartYRatio, controlPanelWidthRatio, controlPanelStartXRatio);
-		    		
-		    		board.setRefs((double)(decks.getWidth()), (double)(frameWidth));
-		    		
                     showGameplayPanelsForClassicMatch();
 		    }
 		});
@@ -2571,15 +2025,6 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		    		board.draw();
 		    		setLabel(status);
 		    				
-		    		deckWidthRatio = (double) decks.getWidth() / (double) frameWidth;
-		    		decks.setBackgroundImage(prefix + "files/backgroundfull.PNG", deckHeightRatio, deckStartYRatio, deckWidthRatio, deckStartXRatio);
-
-		    		controlPanelWidthRatio = (double) control_panel.getWidth()/(double) frameWidth;
-		    		controlPanelStartXRatio = 1.0 - controlPanelWidthRatio; // Start from the right side
-		    		control_panel.setBackgroundImage(prefix + "files/backgroundfull.PNG", controlPanelHeightRatio, controlPanelStartYRatio, controlPanelWidthRatio, controlPanelStartXRatio);
-		    		
-		    		board.setRefs((double)(decks.getWidth()), (double)(frameWidth));
-		    		
                     showGameplayPanelsForClassicMatch();
 		    }
 		});
@@ -2592,7 +2037,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
         buttons[0].addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
-                showQuickPlayHomeMenu(buttonPanel, buttons);
+                showExhibitionHomeMenu(buttonPanel, buttons);
             }
         });
 
@@ -2609,30 +2054,43 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
                 showHomeRootMenu(buttonPanel, buttons);
             }
         });
-		
-	}
 
+        // Keep the native window clear until Swing has painted the title and its buttons.
+        boolean canRevealAfterPaint = frame.getGraphicsConfiguration().getDevice()
+                .isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.TRANSLUCENT);
+        if (canRevealAfterPaint) {
+            frame.setOpacity(0f);
+        }
+        frame.setVisible(true);
+        // A window manager can adjust maximized bounds when the peer is first shown.
+        frame.invalidate();
+        frame.validate();
+        JRootPane root = frame.getRootPane();
+        root.paintImmediately(0, 0, root.getWidth(), root.getHeight());
+        Toolkit.getDefaultToolkit().sync();
+        if (canRevealAfterPaint) {
+            frame.setOpacity(1f);
+        }
+        frame.requestFocusInWindow();
+        player.play();
+    }
 
     private void showHomeRootMenu(JPanel buttonPanel, JButton[] buttons) {
         if (buttonPanel == null || buttons == null || buttons.length < 2) {
             return;
         }
         buttonPanel.removeAll();
-        buttonPanel.setLayout(new GridLayout(2, 1, 0, (int) (cardSize / 275.0 * 55)));
-        setLoadingMenuVerticalOffset(55); // v9.3: root menu sits slightly below exact center.
-        buttonPanel.add(buttons[0]); // Quick Play
+        buttonPanel.add(buttons[0]); // Exhibition
         buttonPanel.add(buttons[1]); // Campaign Mode
         buttonPanel.revalidate();
         buttonPanel.repaint();
     }
 
-    private void showQuickPlayHomeMenu(JPanel buttonPanel, JButton[] buttons) {
+    private void showExhibitionHomeMenu(JPanel buttonPanel, JButton[] buttons) {
         if (buttonPanel == null || buttons == null || buttons.length < 7) {
             return;
         }
         buttonPanel.removeAll();
-        buttonPanel.setLayout(new GridLayout(5, 1, 0, (int) (cardSize / 275.0 * 55)));
-        setLoadingMenuVerticalOffset(115); // v9.3: lower the taller Quick Play stack below the banner.
         buttonPanel.add(buttons[2]); // Continue
         buttonPanel.add(buttons[3]); // Edit Account
         buttonPanel.add(buttons[4]); // 1-Player
@@ -2642,20 +2100,6 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
         buttonPanel.repaint();
     }
 
-    private void setLoadingMenuVerticalOffset(int basePixels) {
-        if (loadingButtonPanel == null || loadingButtonConstraints == null) {
-            return;
-        }
-        int topOffset = (int) Math.round(cardSize / 275.0 * basePixels);
-        loadingButtonConstraints.insets = new Insets(topOffset, 0, 0, 0);
-
-        Container parent = loadingButtonPanel.getParent();
-        if (parent != null && parent.getLayout() instanceof GridBagLayout) {
-            ((GridBagLayout) parent.getLayout()).setConstraints(loadingButtonPanel, loadingButtonConstraints);
-            parent.revalidate();
-            parent.repaint();
-        }
-    }
 
 	/*
 	 * This is my first inner class used to represent the deck of the user. It does
@@ -2663,57 +2107,61 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	 * them.
 	 */
 	@SuppressWarnings("serial")
-	public class UserDeck extends JPanel {
+	public class UserDeck extends HandFanPanel {
 
 	    private List<President> hand;
-	    private Image backgroundImage;
-	    private BufferedImage bufferedImage;
 
 	    private int scaledCardWidth;
 	    private int scaledCardHeight;
-	    private Map<String, ImageIcon> imageCache;
+	    private ImageIcon draggedIcon;
 
 	    private SoundtrackPlayer player;
 
 	    private President draggedCard;
 	    private Point dragLocation;
+	    private int pressedIndex;
 	    private Point dragOffset; // Offset between the mouse click and the card's top-left corner
 
 	    public int BOARD_WIDTH = 600;
 	    public int BOARD_HEIGHT = (int) (cardSize / 225.0 * 325);
 
 	    private JComponent glassPane;
+	    private int pressedButton;
 	    private Timer dragTimer;
 	    private boolean isDragging;
 
 	    public UserDeck(SoundtrackPlayer player, JComponent glassPane) {
+	        setOpaque(false);
 	        setFocusable(true);
 	        this.hand = election.getActivePlayer().getHand();
 	        this.player = player;
 	        this.scaledCardWidth = cardSize;
 	        this.scaledCardHeight = (int) Math.round(1.32713755 * cardSize);
-	        this.imageCache = new HashMap<>();
 	        this.glassPane = glassPane;
 
 	        paintCards();
 
-	        backgroundImage = getResourceImage("files/backgroundfull.PNG");
-
 	        addMouseListener(new MouseAdapter() {
 	            @Override
 	            public void mousePressed(MouseEvent e) {
+	                if (draggedCard != null || (!SwingUtilities.isLeftMouseButton(e)
+	                        && !SwingUtilities.isRightMouseButton(e))) return;
+	                pressedButton = e.getButton();
+	                cancelFan();
 	                Point initialClick = e.getPoint();
 	                for (Component component : getComponents()) {
 	                    Rectangle bounds = component.getBounds();
 	                    if (bounds.contains(initialClick)) {
-	                        draggedCard = hand.get(getComponentZOrder(component));
+	                        pressedIndex = getComponentZOrder(component);
+	                        draggedCard = hand.get(pressedIndex);
+	                        draggedIcon = getScaledCardIcon(draggedCard, scaledCardWidth, scaledCardHeight);
 	                        dragOffset = new Point(initialClick.x - bounds.x, initialClick.y - bounds.y); // Calculate the offset
 	                        dragLocation = SwingUtilities.convertPoint(UserDeck.this, e.getPoint(), glassPane);
 	                        isDragging = false;
 
+	                        if (SwingUtilities.isRightMouseButton(e)) break;
 	                        dragTimer = new Timer(200, ae -> {
 	                            isDragging = true;
-	                            hand.remove(draggedCard); // Remove the card from the hand when dragging starts
 	                            revalidate();
 	                            repaint();
 	                            glassPane.setVisible(true);
@@ -2729,23 +2177,22 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 	            @Override
 	            public void mouseReleased(MouseEvent e) {
+	                if (draggedCard == null || e.getButton() != pressedButton) return;
 	                if (dragTimer != null && dragTimer.isRunning()) {
 	                    dragTimer.stop();
 	                }
 
 	                if (isDragging && draggedCard != null) {
 	                    Point dropPoint = SwingUtilities.convertPoint(UserDeck.this, e.getPoint(), board);
-	                    if (board.getBounds().contains(dropPoint)) {
-	                        player.playSoundEffect(prefix + "files/cardplay.MP3");
-	                        if (election.getActivePinCard() != null) {
-	                            election.getActivePlayer().add(election.getActivePinCard());
-	                        }
-	                        election.activePinCard(draggedCard);
-	                        election.getActivePlayer().place(draggedCard);
-	                        board.draw();
-	                    } else {
+	                    if (board.contains(dropPoint)) {
+	                        Rectangle drop = dragBounds(UserDeck.this, e, dragOffset, draggedIcon);
+                            playPresidentFromHand(draggedCard, pressedIndex, drop);
+                            glassPane.setVisible(false);
+                            return;
+                        } else {
 	                        int dropIndex = calculateDropIndex(e.getPoint());
 	                        player.playSoundEffect(prefix + "files/cardplay.MP3");
+	                        hand.remove(pressedIndex);
 	                        hand.add(dropIndex, draggedCard);
 	                    }
 	                    draggedCard = null;
@@ -2759,17 +2206,11 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	                        board.zoomCard(draggedCard); // Right-click for zooming
 	                        player.playSoundEffect(prefix + "files/cardplay.MP3");
 	                    } else {
-	                        if (election.getActivePinCard() != null) {
-	                            election.getActivePlayer().add(election.getActivePinCard());
-	                        }
-	                        election.activePinCard(draggedCard);
-	                        election.getActivePlayer().place(draggedCard);
-	                        player.playSoundEffect(prefix + "files/cardplay.MP3");
-	                        board.draw();
-	                        paintCards();
+	                        playPresidentFromHand(draggedCard, pressedIndex);
 	                    }
 	                }
 	                draggedCard = null;
+	                draggedIcon = null;
 	                isDragging = false;
 	            }
 	        });
@@ -2785,25 +2226,25 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	        });
 	    }
 
-	    private int calculateDropIndex(Point dropPoint) {
-	        int dropX = dropPoint.x;
-	        int index = 0;
+	    private void cancelDrag() {
+            if (draggedCard == null) return;
+            if (dragTimer != null) dragTimer.stop();
+            draggedCard = null;
+            draggedIcon = null;
+            dragLocation = null;
+            isDragging = false;
+            glassPane.repaint();
+        }
 
-	        for (Component component : getComponents()) {
-	            Rectangle bounds = component.getBounds();
-	            int cardMidpoint = bounds.x + bounds.width / 2;
-
-	            if (dropX < cardMidpoint) {
-	                return index;
-	            }
-
-	            index++;
-	        }
-
-	        return index; // If not to the left of any midpoint, add to the end
+	    @Override
+	    public void removeNotify() {
+	        cancelDrag();
+	        super.removeNotify();
 	    }
 
 	    public void paintCards() {
+	        cancelDrag();
+	        cancelFan();
 	        if (!starting) {
 	            try {
 	                if (this.getComponentCount() > 0) {
@@ -2812,62 +2253,37 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 	                this.hand = election.getActivePlayer().getHand();
 
-	                updateImageCache();
-
-	                normalizeKeyboardSelectionForCurrentHand();
-
 	                for (int i = 0; i < hand.size(); i++) {
 	                    President curr = hand.get(i);
-	                    ImageIcon img = imageCache.get(curr.getImageURL());
-	                    JLabel userCardLabel = new JLabel(img);
+	                    ImageIcon img = getScaledCardIcon(curr, scaledCardWidth, scaledCardHeight);
+	                    JLabel userCardLabel = new OpeningHandDeal.CardLabel(img);
+	                    CardInspection.identify(userCardLabel, curr);
 	                    if (cardInfoMode) {
 	                        userCardLabel.setText("<html>" + curr.getCardInfo() + "</html>");
 	                    }
 	                    userCardLabel.setPreferredSize(new Dimension(scaledCardWidth, scaledCardHeight));
-	                    if (isKeyboardSelectedPresident(i)) {
-	                        userCardLabel.setBorder(new LineBorder(KEYBOARD_SELECTION_COLOR,
-	                                Math.max(3, (int) (4 * (cardSize / 275.0)))));
-	                        final JLabel selectedLabel = userCardLabel;
-	                        SwingUtilities.invokeLater(new Runnable() {
-	                            @Override
-	                            public void run() {
-	                                selectedLabel.scrollRectToVisible(selectedLabel.getBounds());
-	                            }
-	                        });
-	                    }
 	                    this.add(userCardLabel);
 	                }
 
+	                if (!swapmode) updateKeyboardHighlight(this);
 	                this.revalidate();
 	                this.repaint();
 
 	            } catch (NullPointerException e) {
 	                StringBuilder message = new StringBuilder("One of the cards has an error, please exit the game. Here is the hand:");
 	                for (President card : hand) {
-	                    message.append("\n").append(card.toString());
+	                    message.append("\n").append(card);
 	                }
-	                JOptionPane.showMessageDialog(this, message.toString(), "Error", JOptionPane.ERROR_MESSAGE);
+	                CustomDialog.showCustomDialog(this, message.toString(), "files/errortitle.PNG",
+	                        new String[] { "Ok" }, "error");
 	            }
 	        }
-	    }
-
-	    private void updateImageCache() {
-	        List<String> currentImages = new ArrayList<>();
-	        for (President curr : hand) {
-	            currentImages.add(curr.getImageURL());
-	            if (!imageCache.containsKey(curr.getImageURL())) {
-	                ImageIcon img = getScaledCardIcon(curr, scaledCardWidth, scaledCardHeight);
-	                imageCache.put(curr.getImageURL(), img);
-	            }
-	        }
-	        imageCache.keySet().retainAll(new HashSet<>(currentImages));
 	    }
 
 	    public void reset() {
 	        this.removeAll();
 	        this.revalidate();
 	                this.repaint();
-	        imageCache.clear();
 	        hand = election.userHand();
 	        paintCards();
 
@@ -2875,6 +2291,8 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	    }
 
 	    public void hideCards(int cds) {
+            cancelDrag();
+	        cancelFan();
 	        this.removeAll();
 	        this.revalidate();
 	                this.repaint();
@@ -2894,40 +2312,13 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	    }
 
 	    @Override
-	    public void paintComponent(Graphics g) {
-	        super.paintComponent(g);
-	        if (backgroundImage != null) {
-	            if (bufferedImage == null) {
-	                bufferedImage = new BufferedImage(backgroundImage.getWidth(null), backgroundImage.getHeight(null),
-	                        BufferedImage.TYPE_INT_ARGB);
-
-	                Graphics2D bGr = bufferedImage.createGraphics();
-	                bGr.drawImage(backgroundImage, 0, 0, null);
-	                bGr.dispose();
-	            }
-
-	            int imageWidth = bufferedImage.getWidth();
-	            int imageHeight = bufferedImage.getHeight();
-
-	            int cropStartX = 0;
-	            int cropStartY = (int) (803.0 / 1200.0 * imageHeight);
-	            int cropWidth = imageWidth;
-	            int cropHeight = (int) (397.0 / 1200.0 * imageHeight);
-
-	            BufferedImage croppedImage = bufferedImage.getSubimage(cropStartX, cropStartY, cropWidth, cropHeight);
-
-	            g.drawImage(croppedImage, 0, 0, getWidth(), getHeight(), this);
-	        }
-	    }
-
-	    @Override
 	    public Dimension getPreferredSize() {
 	        return new Dimension(BOARD_WIDTH, (int) (cardSize / 225.0 * 325));
 	    }
 
 	    public void drawOnGlassPane(Graphics g) {
-	        if (draggedCard != null && dragLocation != null) {
-	            ImageIcon img = imageCache.get(draggedCard.getImageURL());
+	        if (isDragging && draggedCard != null && dragLocation != null) {
+	            ImageIcon img = draggedIcon;
 	            int x = dragLocation.x - dragOffset.x; // Apply the offset here
 	            int y = dragLocation.y - dragOffset.y;
 	            g.drawImage(img.getImage(), x, y, scaledCardWidth, scaledCardHeight, glassPane);
@@ -2938,57 +2329,61 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	// This is very similar to the UserDeck, but with some changes geared towards
 	// policies
 	@SuppressWarnings("serial")
-	public class UserPolicies extends JPanel {
+	public class UserPolicies extends HandFanPanel {
 
 	    private List<Policy> hand;
-	    private Image backgroundImage;
-	    private BufferedImage bufferedImage;
 
 	    private int scaledCardWidth;
 	    private int scaledCardHeight;
-	    private Map<String, ImageIcon> imageCache;
+	    private ImageIcon draggedIcon;
 
 	    private SoundtrackPlayer player;
 
 	    private Policy draggedPolicy;
 	    private Point dragLocation;
+	    private int pressedIndex;
 	    private Point dragOffset;
 
 	    public int BOARD_WIDTH = 3600;
 	    public int BOARD_HEIGHT = (int)(cardSize/225.0*325);
 
 	    private JComponent glassPane;
+	    private int pressedButton;
 	    private Timer dragTimer;
 	    private boolean isDragging;
 
 	    public UserPolicies(SoundtrackPlayer player, JComponent glassPane) {
+	        setOpaque(false);
 	        setFocusable(true);
 	        this.hand = election.getActivePlayer().getPolicies();
 	        this.player = player;
 	        this.scaledCardWidth = cardSize;
 	        this.scaledCardHeight = (int) Math.round(1.32713755 * cardSize);
-	        this.imageCache = new HashMap<>();
 	        this.glassPane = glassPane;
 
 	        paintCards();
 
-	        backgroundImage = getResourceImage("files/policiesbackground.PNG");
-
 	        addMouseListener(new MouseAdapter() {
 	            @Override
 	            public void mousePressed(MouseEvent e) {
+	                if (draggedPolicy != null || (!SwingUtilities.isLeftMouseButton(e)
+	                        && !SwingUtilities.isRightMouseButton(e))) return;
+	                pressedButton = e.getButton();
+	                cancelFan();
 	                Point initialClick = e.getPoint();
 	                for (Component component : getComponents()) {
 	                    Rectangle bounds = component.getBounds();
 	                    if (bounds.contains(initialClick)) {
-	                        draggedPolicy = hand.get(getComponentZOrder(component));
+	                        pressedIndex = getComponentZOrder(component);
+	                        draggedPolicy = hand.get(pressedIndex);
+	                        draggedIcon = getScaledCardIcon(draggedPolicy, scaledCardWidth, scaledCardHeight);
 	                        dragOffset = new Point(initialClick.x - bounds.x, initialClick.y - bounds.y);
 	                        dragLocation = SwingUtilities.convertPoint(UserPolicies.this, e.getPoint(), glassPane);
 	                        isDragging = false;
 
+	                        if (SwingUtilities.isRightMouseButton(e)) break;
 	                        dragTimer = new Timer(200, ae -> {
 	                            isDragging = true;
-	                            hand.remove(draggedPolicy);
 	                            revalidate();
 	                            repaint();
 	                            glassPane.setVisible(true);
@@ -3004,6 +2399,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 	            @Override
 	            public void mouseReleased(MouseEvent e) {
+	                if (draggedPolicy == null || e.getButton() != pressedButton) return;
 	                if (dragTimer != null && dragTimer.isRunning()) {
 	                    dragTimer.stop();
 	                }
@@ -3018,66 +2414,16 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	                    Point decksDropPoint = SwingUtilities.convertPoint(UserPolicies.this, e.getPoint(), decks.getParent());
 
 	                    if (boardBounds.contains(boardDropPoint) || decksBounds.contains(decksDropPoint)) {
-	                    	// Get the drop point's Y-coordinate relative to the GameBoard
 	                    	Point dropPoint = SwingUtilities.convertPoint(UserPolicies.this, e.getPoint(), board);
-	                    	int boardMidpointY = board.getHeight() / 2;
-
-	                    	// Determine which slot (0 or 1) is closer to the drop point
-	                    	int slot = (dropPoint.y < boardMidpointY) ? 0 : 1;
-
-	                    	// Check if the opposite slot contains a policy that is the same or opposite
-	                    	int oppositeSlot = (slot == 0) ? 1 : 0;
-	                    	Policy currentSlotPolicy = election.getActivePinnedPolicies().get(slot);
-	                    	Policy oppositeSlotPolicy = election.getActivePinnedPolicies().get(oppositeSlot);
-
-	                    	if ((currentSlotPolicy != null && currentSlotPolicy.sameCategory(draggedPolicy) && oppositeSlotPolicy == null) || 
-	                    	    (oppositeSlotPolicy != null && oppositeSlotPolicy.sameCategory(draggedPolicy))) {
-
-	                    	    CustomDialog.showCustomDialog(
-	                    	        board.getParent(),
-	                    	        "Error: you can't play the same or opposite policy together!",
-	                    	        prefix + "files/errortitle.PNG",
-	                    	        new String[]{"Ok"},
-	                    	        "error",
-	                    	        0.5,
-	                    	        1.0
-	                    	    );
-
-	                    	    // Return the dragged policy to the player's hand
-	                    	    player.playSoundEffect(prefix + "files/cardplay.MP3");
-	                    	    hand.add(draggedPolicy);
-	                    	    draggedPolicy = null;
-	                    	    dragLocation = null;
-	                    	    glassPane.setVisible(false);
-	                    	    repaint();
-	                    	    paintCards();
-	                    	    return;
-	                    	}
-
-	                    	// Check if both slots are occupied
-	                    	if (election.getActivePinnedPolicies().get(0) != null 
-	                    	    && election.getActivePinnedPolicies().get(1) != null) {
-
-	                    	    // Remove the policy in the target slot and return it to the player's hand
-	                    	    Policy removedPolicy = election.pinActivePolicy(null, slot);
-	                    	    election.getActivePlayer().add(removedPolicy);
-
-	                    	} else if (election.getActivePinnedPolicies().get(slot) != null) {
-	                    	    // If the chosen slot is occupied and the opposite slot is empty, move the current policy there
-	                    	    if (election.getActivePinnedPolicies().get(oppositeSlot) == null) {
-	                    	        election.pinActivePolicy(election.getActivePlayer().place(election.getActivePinnedPolicies().get(slot)), oppositeSlot);
-	                    	        //board.draw();
-	                    	    }
-	                    	}
-	                    	player.playSoundEffect(prefix + "files/cardplay.MP3");
-	                    	// Place the dragged policy in the chosen slot
-	                    	election.pinActivePolicy(election.getActivePlayer().place(draggedPolicy), slot);
-	                    	board.draw();
-
-
-	                    } else {
+                            int slot = dropPoint.y < board.getHeight() / 2 ? 0 : 1;
+                            Rectangle drop = dragBounds(UserPolicies.this, e, dragOffset, draggedIcon);
+                            if (!playPolicyFromHand(draggedPolicy, pressedIndex, slot, drop)) paintCards();
+                            glassPane.setVisible(false);
+                            return;
+                        } else {
 	                        int dropIndex = calculateDropIndex(e.getPoint());
 	                        player.playSoundEffect(prefix + "files/cardplay.MP3");
+	                        hand.remove(pressedIndex);
 	                        hand.add(dropIndex, draggedPolicy);
 	                    }
 	                    draggedPolicy = null;
@@ -3090,37 +2436,11 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	                        board.zoomCard(draggedPolicy);
 	                        player.playSoundEffect(prefix + "files/cardplay.MP3");
 	                    } else {
-	                        if ((election.getActivePinnedPolicies().get(0) != null 
-	                                && election.getActivePinnedPolicies().get(0).sameCategory(draggedPolicy)) 
-	                                || (election.getActivePinnedPolicies().get(1) != null 
-	                                && election.getActivePinnedPolicies().get(1).sameCategory(draggedPolicy))) {
-	                            CustomDialog.showCustomDialog(
-	                                    board.getParent(),
-	                                    "Error: you can't play the same or opposite policy together!",
-	                                    prefix + "files/errortitle.PNG",
-	                                    new String[]{"Ok"},
-	                                    "error",
-	                                    0.5,
-	                                    1.0
-	                            );
-	                        } else {
-	                            if (election.getActivePinnedPolicies().get(0) == null) {
-	                                election.pinActivePolicy(election.getActivePlayer().place(draggedPolicy), 0);
-	                            } else if (election.getActivePinnedPolicies().get(1) == null) {
-	                                election.pinActivePolicy(election.getActivePlayer().place(draggedPolicy), 1);
-	                            } else {
-	                                Policy pol = election.pinActivePolicy(election.getActivePlayer().place(draggedPolicy));
-	                                if (pol != null) {
-	                                    election.getActivePlayer().add(pol);
-	                                }
-	                            }
-	                            player.playSoundEffect(prefix + "files/cardplay.MP3");
-	                            board.draw();
-	                            paintCards();
-	                        }
+	                        playPolicyFromHand(draggedPolicy, pressedIndex);
 	                    }
 	                }
 	                draggedPolicy = null;
+	                draggedIcon = null;
 	                isDragging = false;
 	            }
 	        });
@@ -3136,25 +2456,25 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	        });
 	    }
 
-	    private int calculateDropIndex(Point dropPoint) {
-	        int dropX = dropPoint.x;
-	        int index = 0;
+	    private void cancelDrag() {
+            if (draggedPolicy == null) return;
+            if (dragTimer != null) dragTimer.stop();
+            draggedPolicy = null;
+            draggedIcon = null;
+            dragLocation = null;
+            isDragging = false;
+            glassPane.repaint();
+        }
 
-	        for (Component component : getComponents()) {
-	            Rectangle bounds = component.getBounds();
-	            int cardMidpoint = bounds.x + bounds.width / 2;
-
-	            if (dropX < cardMidpoint) {
-	                return index;
-	            }
-
-	            index++;
-	        }
-
-	        return index;
+	    @Override
+	    public void removeNotify() {
+	        cancelDrag();
+	        super.removeNotify();
 	    }
 
 	    public void paintCards() {
+	        cancelDrag();
+	        cancelFan();
 	        try {
 	            if (this.getComponentCount() > 0) {
 	                this.removeAll();
@@ -3162,105 +2482,68 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 	            this.hand = election.getActivePlayer().getPolicies();
 
-	            updateImageCache();
-
-	            normalizeKeyboardSelectionForCurrentHand();
-
 	            for (int i = 0; i < hand.size(); i++) {
 	                Policy curr = hand.get(i);
-	                ImageIcon img = imageCache.get(curr.getImageURL());
-	                JLabel userPolicyLabel = new JLabel(img);
+	                ImageIcon img = getScaledCardIcon(curr, scaledCardWidth, scaledCardHeight);
+	                JLabel userPolicyLabel = new OpeningHandDeal.CardLabel(img);
+	                CardInspection.identify(userPolicyLabel, curr);
 	                userPolicyLabel.setPreferredSize(new Dimension(scaledCardWidth, scaledCardHeight));
-	                if (isKeyboardSelectedPolicy(i)) {
-	                    userPolicyLabel.setBorder(new LineBorder(KEYBOARD_SELECTION_COLOR,
-	                            Math.max(3, (int) (4 * (cardSize / 275.0)))));
-	                    final JLabel selectedLabel = userPolicyLabel;
-	                    SwingUtilities.invokeLater(new Runnable() {
-	                        @Override
-	                        public void run() {
-	                            selectedLabel.scrollRectToVisible(selectedLabel.getBounds());
-	                        }
-	                    });
-	                }
 	                this.add(userPolicyLabel);
 	            }
 
+	            if (swapmode) updateKeyboardHighlight(this);
 	            this.revalidate();
 	                this.repaint();
 
 	        } catch (NullPointerException e) {
 	            StringBuilder message = new StringBuilder("One of the policies has an error, please exit the game. Here is the hand:");
 	            for (Policy policy : hand) {
-	                message.append("\n").append(policy.toString());
+	                message.append("\n").append(policy);
 	            }
-	            JOptionPane.showMessageDialog(this, message.toString(), "Error", JOptionPane.ERROR_MESSAGE);
+	            CustomDialog.showCustomDialog(this, message.toString(), "files/errortitle.PNG",
+	                    new String[] { "Ok" }, "error");
 	        }
-	    }
-
-	    private void updateImageCache() {
-	        List<String> currentImages = new ArrayList<>();
-	        for (Policy curr : hand) {
-	            currentImages.add(curr.getImageURL());
-	            if (!imageCache.containsKey(curr.getImageURL())) {
-	                ImageIcon img = getScaledCardIcon(curr, scaledCardWidth, scaledCardHeight);
-	                imageCache.put(curr.getImageURL(), img);
-	            }
-	        }
-	        imageCache.keySet().retainAll(new HashSet<>(currentImages));
 	    }
 
 	    private void preloadPolicyImages() {
-	        List<Policy> allPolicies = CardData.getPolicies();
-	        for (Policy policy : allPolicies) {
-	            String imageUrl = policy.getImageURL();
-	            if (!imageCache.containsKey(imageUrl)) {
-	                ImageIcon img = getScaledCardIcon(policy, scaledCardWidth, scaledCardHeight);
-	                imageCache.put(imageUrl, img);
-	            }
-	        }
-	    }
+            for (Policy policy : CardData.getPolicies()) {
+                getScaledCardIcon(policy, scaledCardWidth, scaledCardHeight);
+            }
+        }
 
 	    public void reset() {
 	        this.removeAll();
 	        this.revalidate();
 	                this.repaint();
-	        imageCache.clear();
 	        hand = election.getPlayer1().getPolicies();
 	        paintCards();
 
 	        requestFocusInWindow();
 	    }
 
-	    public void hideCards() {
+	    public void hideCards(int count) {
+            cancelDrag();
+	        cancelFan();
 	        this.removeAll();
 	        this.revalidate();
 	                this.repaint();
 
-	        for (int i = 0; i < 13; i++) {
-	            ImageIcon img = getScaledResourceIcon("files/aicard.PNG", cardSize, (int) Math.round(1.32713755 * cardSize));
-	            final JLabel usercd = new JLabel(img);
+	        ImageIcon back = getScaledResourceIcon("files/policy-back.png", cardSize, (int) Math.round(1.32713755 * cardSize));
+	        for (int i = 0; i < count; i++) {
+	            final JLabel usercd = new JLabel(back);
 	            this.add(usercd);
 	            usercd.setPreferredSize(new Dimension(cardSize, (int) Math.round(1.32713755 * cardSize)));
 	        }
 	    }
 
 	    @Override
-	    public void paintComponent(Graphics g) {
-	        super.paintComponent(g);
-	        // Draw the background image scaled to the size of the panel
-	        if (backgroundImage != null) {
-	            g.drawImage(backgroundImage, 0, 0, getWidth(), getHeight(), this);
-	        }
-	    }
-
-	    @Override
 	    public Dimension getPreferredSize() {
-	        return new Dimension((int)(cardSize/225.0*3600), (int)(cardSize/225.0*325));
+	        return new Dimension(super.getPreferredSize().width, (int)(cardSize/225.0*325));
 	    }
 
 	    public void drawOnGlassPane(Graphics g) {
-	        if (draggedPolicy != null && dragLocation != null) {
-	            ImageIcon img = imageCache.get(draggedPolicy.getImageURL());
+	        if (isDragging && draggedPolicy != null && dragLocation != null) {
+	            ImageIcon img = draggedIcon;
 	            int x = dragLocation.x - dragOffset.x;
 	            int y = dragLocation.y - dragOffset.y;
 	            g.drawImage(img.getImage(), x, y, scaledCardWidth, scaledCardHeight, glassPane);
@@ -3271,17 +2554,64 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 
 
+    /** Draw the round result around the card without resizing or tinting its face. */
+    private static final class RoundWinnerIcon implements Icon {
+        private final ImageIcon face;
+        private final int radius;
+
+        RoundWinnerIcon(ImageIcon face) {
+            this.face = face;
+            radius = Math.max(6, Math.min(15, Math.round(face.getIconWidth() * 0.09f)));
+        }
+
+        @Override
+        public int getIconWidth() {
+            return face.getIconWidth();
+        }
+
+        @Override
+        public int getIconHeight() {
+            return face.getIconHeight();
+        }
+
+        @Override
+        public void paintIcon(Component component, Graphics graphics, int x, int y) {
+            final int width = getIconWidth();
+            final int height = getIconHeight();
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                java.awt.geom.RoundRectangle2D edge = new java.awt.geom.RoundRectangle2D.Float(
+                        x - 0.5f, y - 0.5f, width, height, 3f, 3f);
+                for (int spread = radius; spread > 0; spread--) {
+                    int alpha = 8 + 37 * (radius - spread) / radius;
+                    g.setColor(new Color(255, 191, 53, alpha));
+                    g.setStroke(new BasicStroke(2f * spread));
+                    g.draw(edge);
+                }
+                face.paintIcon(component, g, x, y);
+                g.setColor(new Color(255, 220, 124));
+                g.setStroke(new BasicStroke(2f));
+                g.draw(edge);
+                g.setColor(new Color(255, 244, 187));
+                g.setStroke(new BasicStroke(1f));
+                g.draw(edge);
+            } finally {
+                g.dispose();
+            }
+        }
+    }
+
 	/// This class represents the main game board in the center of the screen.
 		@SuppressWarnings("serial")
 		public class GameBoard extends JPanel {
 			private boolean cpuPlayed;
 			private boolean hideUsers;
-		    private Image backgroundImage; // To hold the background image
-		    private BufferedImage bufferedImage; // To hold buffered image of background image
 		    private SoundtrackPlayer player;
-		    private double xref;
-		    private double frameXRef;
 		    private Card zoomedCard = null;
+            private OpeningHandDeal.CardLabel electionSlot;
+            private final JLabel[] playerSlots = new JLabel[3];
+            private final JLabel[] opponentSlots = new JLabel[3];
 		    
 		    private JComponent glassPane;
 		    private Image whiteHouseImage;
@@ -3294,16 +2624,12 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 			 * Initializes the game board.
 			 */
 			public GameBoard(SoundtrackPlayer player, JComponent glassPane) {
+				setOpaque(false);
 				cpuPlayed = false;
 				
 				this.player = player;
 				this.glassPane = glassPane;
 
-				// Load the background image
-		        backgroundImage = getResourceImage("files/backgroundfull.PNG");
-		        xref = 215.0;
-		        frameXRef = 1920.0;
-		        
 		        // Load the White House image
 		        loadWhiteHouseImage();
 		        
@@ -3325,15 +2651,10 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		        whiteHouseImage = getScaledResourceIcon("files/whitehouse.PNG", scaledWidth, scaledHeight).getImage();
 		    }
 			
-			// For background
-			public void setRefs(double ref, double frameRef) {
-				xref=ref;
-				frameXRef=frameRef;
-			}
-
 			// Flip CPU cards when cards are played
 			public void flipCPU() {
 				cpuPlayed = !cpuPlayed;
+				if (!cpuPlayed) startCpuPlacement();
 			}
 
 			public void flipUser() {
@@ -3352,22 +2673,109 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 			    	draw();
 		    	}
 		    }
+            // Board slots are 0 for candidate, 1 for upper policy and 2 for lower policy.
+            private void drawPlacement(HandFanPanel hand, int index, Rectangle drop, int slot,
+                    int shiftedFrom, int returnedFrom) {
+                PlayerCardSlide slides = matchScreenPanel.playerSlide;
+                Rectangle from = drop;
+                ImageIcon face = hand == up ? up.draggedIcon : user_cards.draggedIcon;
+                if (drop == null && hand.isShowing()) {
+                    JLabel source = (JLabel) hand.getComponent(index);
+                    from = slides.departFrom(source);
+                    face = (ImageIcon) source.getIcon();
+                }
+                Rectangle shift = shiftedFrom < 0 ? null : slides.departFrom(playerSlots[shiftedFrom]);
+                Rectangle outgoing = returnedFrom < 0 ? null : slides.departFrom(playerSlots[returnedFrom]);
+
+                draw();
+                if (hand == up) up.paintCards();
+                else user_cards.paintCards();
+                matchScreenPanel.validate();
+                if (outgoing != null) slideToReturnedCard(outgoing, hand);
+                if (shift != null) {
+                    JLabel other = playerSlots[3 - shiftedFrom];
+                    slideIntoSlot(shift, other, (ImageIcon) other.getIcon());
+                }
+                slideIntoSlot(from, playerSlots[slot], face);
+                player.playSoundEffect(prefix + "files/cardplay.MP3");
+            }
+
+            private void slideIntoSlot(Rectangle from, JLabel slot, ImageIcon face) {
+                if (from == null || slot == null || !slot.isShowing()) return;
+                Icon pinned = slot.getIcon();
+                ImageIcon placeholder = getScaledResourceIcon("files/placeholder.PNG",
+                        pinned.getIconWidth(), pinned.getIconHeight());
+                matchScreenPanel.playerSlide.start(from, slot, face, placeholder);
+            }
+
+            private void recallCard(int slot) {
+                boolean candidate = slot == 0;
+                if ((candidate ? election.getActivePinCard() : election.getActivePinnedPolicies().get(slot - 1)) == null) {
+                    return;
+                }
+                unzoom();
+                validate();
+                JLabel source = playerSlots[slot];
+                Rectangle from = source != null && source.isShowing() ? matchScreenPanel.playerSlide.departFrom(source) : null;
+                if (candidate) {
+                    election.getActivePlayer().add(election.getActivePinCard());
+                    election.activePinCard(null);
+                } else {
+                    election.getActivePlayer().add(election.pinActivePolicy(null, slot - 1));
+                }
+                draw();
+                if (candidate) user_cards.paintCards();
+                else up.paintCards();
+                if (from != null) slideToReturnedCard(from, candidate ? user_cards : up);
+                player.playSoundEffect(prefix + "files/cardplay.MP3");
+            }
+
+            private void slideToReturnedCard(Rectangle from, HandFanPanel hand) {
+                // Player.add appends. Use that exact label even when another copy is already in hand.
+                int last = hand.getComponentCount() - 1;
+                JLabel card = (JLabel) hand.getComponent(last);
+                if (hand.isShowing()) {
+                    matchScreenPanel.validate();
+                    if (hand == up) userPoliciesScrollPane.getViewport().doLayout();
+                    hand.doLayout();
+                    if (hand == up) {
+                        hand.scrollRectToVisible(card.getBounds());
+                        if (highlightedHandCard != null && !hand.getVisibleRect().contains(highlightedHandCard.getBounds())) {
+                            keyboardSelectedIndex = last;
+                            updateKeyboardHighlight(hand);
+                        }
+                    }
+                }
+                matchScreenPanel.playerSlide.returnToHand(from, card, handSwitch, hand == up);
+            }
+
+            private JLabel playedCardLabel(Card card, ImageIcon face, boolean wonRound) {
+                JLabel label = new JLabel(wonRound ? new RoundWinnerIcon(face) : face);
+                CardInspection.identify(label, card);
+                CardInspection.onRightClick(label, () -> zoomCard(card));
+                return label;
+            }
+
 			// This method basically draws all the cards, the "pinned"
 			// cards that the player is about to play along with others
 			public void draw() {
+                if (matchScreenPanel != null) {
+                    matchScreenPanel.playerSlide.finish();
+                    matchScreenPanel.electionCards.finish();
+                }
+                electionSlot = null;
+                java.util.Arrays.fill(playerSlots, null);
+                java.util.Arrays.fill(opponentSlots, null);
 				this.removeAll();
 				this.revalidate();
 	                this.repaint();
 
 				if (zoomedCard != null) {
-					// Use the same dimensions as the zoomed election card
-		            final int zoomedCardWidth = (int) (0.888888889 * cardSize * 1.75);
-		            final int zoomedCardHeight = (int) (1.17777778 * cardSize * 1.75);
-
-		            ImageIcon zoomedIcon = getScaledCardIcon(zoomedCard, zoomedCardWidth, zoomedCardHeight);
-		            JLabel zoomedLabel = new JLabel(zoomedIcon);
-		            zoomedLabel.setBounds((getWidth() - zoomedCardWidth) / 2, (getHeight() - zoomedCardHeight) / 2, zoomedCardWidth, zoomedCardHeight);
-		            this.add(zoomedLabel);
+					ImageIcon zoomedIcon = inspectionFace(zoomedCard);
+                    JLabel zoomedLabel = new JLabel(zoomedIcon);
+                    int width = zoomedIcon.getIconWidth(), height = zoomedIcon.getIconHeight();
+                    zoomedLabel.setBounds((getWidth() - width) / 2, (getHeight() - height) / 2, width, height);
+                    this.add(zoomedLabel);
 
 		            // Add a click listener to unzoom the card
 		            zoomedLabel.addMouseListener(new MouseAdapter() {
@@ -3380,6 +2788,12 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		            });
 		        } else {
 		        	
+                // The two-player reveal is drawn from Player 2's seat before the turn flips.
+                RoundReveal reveal = matchScreenPanel == null ? null : matchScreenPanel.roundReveal;
+                boolean announced = reveal != null && reveal.isAnnounced();
+                boolean activeWon = announced && election.getLastWinner() == election.getTurn();
+                boolean opponentWon = announced && !activeWon;
+
 				// Player 1 played policies
 				JPanel userpin = new JPanel();
 			    userpin.setOpaque(false); // Make the userpin panel transparent
@@ -3390,7 +2804,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 
 				for (int i = 0; i < 2; i++) {
 					if (hideUsers && twoplayermode) {
-						ImageIcon usercard = getScaledResourceIcon("files/aicard.PNG", (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
+						ImageIcon usercard = getScaledResourceIcon("files/policy-back.png", (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
 						final JLabel label = new JLabel(usercard);
 						userpin.add(label);
 					} else {
@@ -3398,14 +2812,12 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 						Policy curr = election.getActivePinnedPolicies().get(i);
 						if (curr != null) {
 							ImageIcon usercard = getScaledCardIcon(curr, (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
-							final JLabel label = new JLabel(usercard);
+							final JLabel label = playedCardLabel(curr, usercard, activeWon);
+							playerSlots[pos + 1] = label;
 
 							label.addMouseListener(new MouseAdapter() {
 								public void mouseReleased(MouseEvent e) {
-									player.playSoundEffect(prefix + "files/cardplay.MP3");
-									election.getActivePlayer().add(election.pinActivePolicy(null, pos));
-									draw();
-									up.paintCards();
+									if (SwingUtilities.isLeftMouseButton(e) && playerSlots[pos + 1] == label) recallCard(pos + 1);
 								}
 							});
 							userpin.add(label);
@@ -3426,26 +2838,23 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 				if (hideUsers && twoplayermode) {
 					ImageIcon aicard = getScaledResourceIcon("files/aicard.PNG", (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
 					final JLabel label = new JLabel(aicard);
-					this.add(label);
+					addCandidate(label, true);
 				} else if (election.getActivePinCard() != null) {
 					ImageIcon usercard = getScaledCardIcon(election.getActivePinCard(), (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
-					final JLabel butt = new JLabel(usercard);
+					final JLabel butt = playedCardLabel(election.getActivePinCard(), usercard, activeWon);
+					playerSlots[0] = butt;
 
-					this.add(butt);
+					addCandidate(butt, true);
 					butt.addMouseListener(new MouseAdapter() {
 
 						public void mouseReleased(MouseEvent e) {
-							player.playSoundEffect(prefix + "files/cardplay.MP3");
-							election.getActivePlayer().add(election.getActivePinCard());
-							election.activePinCard(null);
-							draw();
-							user_cards.paintCards();
+							if (SwingUtilities.isLeftMouseButton(e) && playerSlots[0] == butt) recallCard(0);
 						}
 					});
 				} else {
 					ImageIcon usercard = getScaledResourceIcon("files/placeholder.PNG", (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
 					final JLabel label = new JLabel(usercard);
-					this.add(label);
+					addCandidate(label, true);
 				}
 				
 				/*
@@ -3459,8 +2868,11 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		            final JLabel elec = new JLabel(currelection);
 		            this.add(elec);
 		        } else {
-		            ImageIcon currelection = getScaledCardIcon(election.getElection(), electionCardWidth, electionCardHeight);
-		            final JLabel elec = new JLabel(currelection);
+		            final Election displayedElection = election.getElection();
+                    ImageIcon currelection = getScaledCardIcon(displayedElection, electionCardWidth, electionCardHeight);
+                    electionSlot = new OpeningHandDeal.CardLabel(currelection);
+                    final JLabel elec = electionSlot;
+                    CardInspection.identify(elec, displayedElection);
 		            this.add(elec);
 
 		            // Add mouse listener to toggle zoom
@@ -3468,8 +2880,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 		                @Override
 		                public void mouseReleased(MouseEvent e) {
 		                	player.playSoundEffect(prefix + "files/cardplay.MP3");
-		                    zoomedCard = election.getElection();
-		                    draw(); // Redraw the board to update the size of the election card
+		                    zoomCard(displayedElection);
 		                }
 		            });
 		        }
@@ -3482,7 +2893,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 				if (starting) {
 					ImageIcon aicard = getScaledResourceIcon("files/placeholder.PNG", (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
 					final JLabel label = new JLabel(aicard);
-					this.add(label);
+					addCandidate(label, false);
 
 
 					for (int i = 0; i < 2; i++) {
@@ -3498,57 +2909,51 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 					 * 1-Player Mode
 					 */
 					// CPU President
+					int candidateWidth = (int) (0.666666667 * cardSize);
+					int candidateHeight = (int) (0.884444444 * cardSize);
 					if (!cpuPlayed || election.getPlayer2Card() == null) {
-						ImageIcon aicard = getScaledResourceIcon("files/aicard.PNG", (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
-						final JLabel label = new JLabel(aicard);
-						this.add(label);
+						addCandidate(cpuSlot(0, candidateWidth, candidateHeight), false);
 					} else {
-						ImageIcon aicard = getScaledCardIcon(election.getPlayer2Card(), (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
-						final JLabel label = new JLabel(aicard);
-						this.add(label);
+						addCandidate(playedCardLabel(election.getPlayer2Card(), getScaledCardIcon(election.getPlayer2Card(), candidateWidth, candidateHeight), opponentWon), false);
 					}
-					
-					// CPU Policies
-					for (Policy curr : election.getPinned2()) {
-						if (!cpuPlayed || curr == null) {
-							ImageIcon aicard = getScaledResourceIcon("files/aicard.PNG", (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
-							final JLabel label = new JLabel(aicard);
-							cpupin.add(label);
-						} else {
-							ImageIcon aicard = getScaledCardIcon(curr, (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
-							final JLabel label = new JLabel(aicard);
 
-							cpupin.add(label);
+					int policyWidth = (int) (0.355555556 * cardSize);
+					int policyHeight = (int) (0.469026549 * cardSize);
+					for (int i = 0; i < 2; i++) {
+						Policy card = election.getPinned2().get(i);
+						if (!cpuPlayed || card == null) {
+							cpupin.add(cpuSlot(i + 1, policyWidth, policyHeight));
+						} else {
+							opponentSlots[i + 1] = playedCardLabel(card, getScaledCardIcon(card, policyWidth, policyHeight), opponentWon);
+                            cpupin.add(opponentSlots[i + 1]);
 						}
 					}
 
 					cpupin.setLayout(new GridLayout(2, 1));
 					this.add(cpupin);
 				} else {
-					String cd = prefix + "files/placeholder.PNG";
-					if (!election.getTurn()) {
-						cd = prefix + "files/aicard.PNG";
-					}
+					String candidateBack = election.getTurn() ? "files/placeholder.PNG" : "files/aicard.PNG";
+					String policyBack = election.getTurn() ? "files/placeholder.PNG" : "files/policy-back.png";
 					if (!cpuPlayed || election.getPlayer1Card() == null) {
-						ImageIcon aicard = getScaledResourceIcon(cd, (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
+						ImageIcon aicard = getScaledResourceIcon(candidateBack, (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
 						final JLabel label = new JLabel(aicard);
-						this.add(label);
+						addCandidate(label, false);
 					} else {
 						ImageIcon aicard = getScaledCardIcon(election.getPlayer1Card(), (int) (0.666666667 * cardSize), (int) (0.884444444 * cardSize));
-						final JLabel label = new JLabel(aicard);
+						final JLabel label = playedCardLabel(election.getPlayer1Card(), aicard, opponentWon);
 
-						this.add(label);
+						addCandidate(label, false);
 					}
 
 					for (Policy curr : election.getPinned1()) {
 						if (!cpuPlayed || curr == null) {
-							ImageIcon aicard = getScaledResourceIcon(cd, (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
+							ImageIcon aicard = getScaledResourceIcon(policyBack, (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
 							final JLabel label = new JLabel(aicard);
 							cpupin.add(label);
 						} else {
 							ImageIcon aicard = getScaledCardIcon(curr, (int) (0.355555556 * cardSize), (int) (0.469026549 * cardSize));
-							final JLabel label = new JLabel(aicard);
-
+							final JLabel label = playedCardLabel(curr, aicard, opponentWon);
+                            opponentSlots[1 + cpupin.getComponentCount()] = label;
 							cpupin.add(label);
 						}
 					}
@@ -3561,44 +2966,37 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 				repaint();
 			}
 
+            private void addCandidate(JLabel label, boolean near) {
+                if (starting) {
+                    add(label);
+                    return;
+                }
+                if (!near) opponentSlots[0] = label;
+                WonElectionRack rack = near == election.getTurn() ? firstElectionRack : secondElectionRack;
+                add(new CandidateColumn(label, rack, near));
+            }
+
+			private void startCpuPlacement() {
+				if (!starting && !twoplayermode && isShowing()) matchScreenPanel.startRound();
+			}
+
+			private JLabel cpuSlot(int slot, int width, int height) {
+				DealerTray.Kind back = slot == 0 ? DealerTray.Kind.CANDIDATE : DealerTray.Kind.POLICY;
+				return matchScreenPanel.slot(slot, getScaledResourceIcon("files/placeholder.PNG", width, height),
+						getScaledResourceIcon("files/" + back.filename, width, height));
+			}
+
 			public void reset() {
+                matchScreenPanel.electionCards.finish();
+                firstElectionRack.reset(election.getPlayer1().getName());
+                secondElectionRack.reset(election.getPlayer2().getName());
+                zoomedCard = null;
 				cpuPlayed = false;
+				startCpuPlacement();
 				draw();
+                if (electionSlot != null) electionSlot.setPending(true);
 				repaint();
 			}
-
-			@Override
-			public void paintComponent(Graphics g) {
-			    super.paintComponent(g);
-
-			    if (backgroundImage != null) {
-			    	if (bufferedImage == null) {
-			        // Convert Image to BufferedImage
-			        bufferedImage = new BufferedImage(
-			            backgroundImage.getWidth(null), backgroundImage.getHeight(null), BufferedImage.TYPE_INT_ARGB);
-
-			        Graphics2D bGr = bufferedImage.createGraphics();
-			        bGr.drawImage(backgroundImage, 0, 0, null);
-			        bGr.dispose();
-			    	}
-			        // Get the size of the original background image
-			        int imageWidth = bufferedImage.getWidth();
-			        int imageHeight = bufferedImage.getHeight();
-
-			        // Calculate the cropping parameters for the board
-			        int cropStartX = (int) (xref / frameXRef * imageWidth); // Start X at 213/1900 from the left
-			        int cropStartY = (int) (106.0 / 1200.0 * imageHeight); // Start Y at 106/1200 from the top
-			        int cropWidth = (int) ((imageWidth * (1 - 2 * (xref) / frameXRef))); // Width from 213/1900 from the left to 213/1900 from the right
-			        int cropHeight = (int) (679.0 / 1200.0 * imageHeight); // Height from 106/1200 to 679/1200
-
-			        // Crop the BufferedImage
-			        BufferedImage croppedImage = bufferedImage.getSubimage(cropStartX, cropStartY, cropWidth, cropHeight);
-			    	
-			        // Draw the cropped image scaled to the GameBoard's size
-			        g.drawImage(croppedImage, 0, 0, getWidth(), getHeight(), this);
-			    }
-			}
-			
 
 			public void drawOnGlassPane(Graphics g) {
 			    if (whiteHouseImage != null && !starting) {
@@ -3640,10 +3038,9 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
                     );
                     embeddedCampaignPanel = embeddedCampaignMode.buildEmbeddedPanel(frame);
 
-                    showCampaignModeScreen();
-
-                    boolean started = embeddedCampaignMode.startEmbeddedCampaignSession();
-                    if (!started) {
+                    if (embeddedCampaignMode.startEmbeddedCampaignSession()) {
+                        showCampaignModeScreen();
+                    } else {
                         showMainHomeScreen();
                     }
                 } catch (RuntimeException ex) {
@@ -3679,6 +3076,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
                 if (frame == null || loadingScreen == null) {
                     return;
                 }
+                election.finishClassicObjectives();
 
                 clearKeyboardSelection();
                 if (board != null) {
@@ -3700,7 +3098,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
                     showHomeRootMenu(loadingButtonPanel, loadingHomeButtons);
                 }
                 if (loadingButtonPanel != null && loadingButtonPanel.getParent() != loadingScreen) {
-                    loadingScreen.add(loadingButtonPanel, loadingButtonConstraints);
+                    loadingScreen.add(loadingButtonPanel, BorderLayout.CENTER);
                 }
                 frame.add(loadingScreen, BorderLayout.CENTER);
                 frame.setTitle("Campaign Clash");
@@ -3743,6 +3141,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
                 frame.getContentPane().removeAll();
                 embeddedCampaignPanel.setVisible(true);
                 frame.add(embeddedCampaignPanel, BorderLayout.CENTER);
+                frame.validate();
                 frame.setTitle("Campaign Clash - Campaign Mode");
                 restoreMainFrameVisibility();
             }
@@ -3905,6 +3304,9 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
                         .finalScoreText(result.getFinalScoreText())
                         .matchLog(result.getMatchLog())
                         .message(overrideMessage)
+                        .completedAtMillis(result.getCompletedAtMillis())
+                        .cardUsageSummaries(result.getCardUsageSummaries())
+                        .objectiveMatch(result.getObjectiveMatch())
                         .build();
             }
         } catch (RuntimeException ex) {
@@ -3916,7 +3318,10 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
         activeCampaignMatchConfig = null;
         activeCampaignMatchCallback = null;
 
-        hideCampaignMatchFrameAfterResult();
+        // The embedded campaign shares this frame. Leave its table painted until the screen swap.
+        if (embeddedCampaignMode == null) {
+            hideCampaignMatchFrameAfterResult();
+        }
 
         if (callback != null) {
             callback.onCampaignMatchComplete(result);
@@ -3987,43 +3392,9 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
     }
 
     private void runCampaignAudioSettingsDialog() {
-        SoundtrackPlayer player = soundtrackPlayer == null ? keyboardPlayer : soundtrackPlayer;
-        if (player == null) {
-            CustomDialog.showCustomDialog(
-                    frame,
-                    "Audio controls are not available yet.",
-                    prefix + "files/settingstitle.PNG",
-                    new String[] { "Ok" },
-                    "settings",
-                    0.65,
-                    1.0
-            );
-            return;
-        }
-
-        int audioChoice;
-        do {
-            String currentTrackMessage = player.isMuted() ? "Muted"
-                    : "Current track: " + player.getCurrentTrackName();
-            String muteLabel = player.isMuted() ? "Unmute" : "Mute";
-            String[] audioOptions = { "Previous Track", "Next Track", muteLabel, "Ok" };
-
-            audioChoice = CustomDialog.showCustomDialog(
-                    frame,
-                    currentTrackMessage,
-                    prefix + "files/settingstitle.PNG",
-                    audioOptions,
-                    "settings"
-            );
-
-            if (audioChoice == 0) {
-                player.playPreviousTrack();
-            } else if (audioChoice == 1) {
-                player.playNextTrack();
-            } else if (audioChoice == 2) {
-                player.toggleMute();
-            }
-        } while (audioChoice != 3 && audioChoice != -1);
+        GameAudioManager.showAudioSettingsDialog(
+                frame, prefix + "files/settingstitle.PNG"
+        );
     }
 
     private void confirmForfeitCampaignMatch(boolean exitAfterForfeit) {
@@ -4037,7 +3408,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
         int confirmation = CustomDialog.showCustomDialog(
                 frame,
                 "Leaving this Campaign Mode match will count as a loss. Continue?",
-                prefix + "files/resigntitle.PNG",
+                MatchedWalnutArt.CONFIRM,
                 new String[] { "Forfeit", "Cancel" },
                 "resign",
                 0.85,
@@ -4052,6 +3423,20 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
         }
     }
 
+    private Consumer<ObjectiveMatch> openClassicObjectiveRecorder() {
+        CampaignObjectiveSession session = CampaignMode.openClassicObjectives();
+        liveClassicSession = session;
+        return match -> {
+            pendingClassicObjectives.put(match, session);
+            retryClassicObjectives();
+        };
+    }
+
+    private void retryClassicObjectives() {
+        // On a write failure retain both the battle and the slot it was played for.
+        pendingClassicObjectives.entrySet().removeIf(entry -> entry.getValue().record(entry.getKey()));
+    }
+
     private void handleMainFrameWindowClosing() {
         if (isActiveCampaignMatch()) {
             confirmForfeitCampaignMatch(false);
@@ -4063,15 +3448,43 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
             return;
         }
 
+        election.finishClassicObjectives();
+        retryClassicObjectives();
+        if (!pendingClassicObjectives.isEmpty() && CustomDialog.showCustomDialog(frame,
+                "Some achievement progress could not be saved. Exit anyway?", MatchedWalnutArt.CONFIRM,
+                new String[] { "Yes", "No" }, "error", 0.6, 1.0) != 0) {
+            return;
+        }
         frame.dispose();
         System.exit(0);
     }
 
     private void ensureMatchScreenPanel() {
         if (matchScreenPanel == null) {
-            matchScreenPanel = new JPanel(new BorderLayout());
-            matchScreenPanel.setOpaque(false);
+            // One tabletop spans the actual bounds of all five match regions.
+            matchScreenPanel = new CpuTableDeal(prefix + "files/backgroundfull.PNG",
+                    () -> GameAudioManager.playSoundEffect(prefix + "files/cardplay.MP3"));
+            matchScreenPanel.setLayout(new BorderLayout());
         }
+    }
+
+    private void switchPlayerHand() {
+        matchScreenPanel.openingDeal.finish();
+        matchScreenPanel.playerSlide.finishReturn();
+        HandFanPanel oldHand = swapmode ? up : user_cards;
+        boolean snap = oldHand.isFanning();
+        oldHand.cancelFan();
+        if (swapmode) up.cancelDrag();
+        else user_cards.cancelDrag();
+        List<HandFanPanel.Face> faces = snap ? java.util.Collections.emptyList() : oldHand.visibleFaces();
+        clearKeyboardSelection();
+
+        setMatchBottomComponent(swapmode ? user_cards : userPoliciesScrollPane);
+        HandFanPanel newHand = swapmode ? up : user_cards;
+        if (swapmode) up.paintCards();
+        else user_cards.paintCards();
+        matchScreenPanel.validate();
+        if (!snap) newHand.fanFrom(faces, swapmode);
     }
 
     private void setMatchBottomComponent(Component bottomComponent) {
@@ -4086,6 +3499,8 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
             matchScreenPanel.add(bottomComponent, BorderLayout.SOUTH);
         }
         currentBottomMatchComponent = bottomComponent;
+        swapmode = bottomComponent == userPoliciesScrollPane;
+        handSwitch.setFace(swapmode ? "Presidents" : "Policies");
 
         matchScreenPanel.revalidate();
         matchScreenPanel.repaint();
@@ -4128,50 +3543,128 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
                 ? "Campaign Clash - Campaign Match"
                 : "Campaign Clash");
 
-        restoreMatchPanelBackgroundRefs();
         restoreMainFrameVisibility();
-    }
-
-    private void restoreMatchPanelBackgroundRefs() {
-        if (frame == null) {
-            return;
-        }
-
-        int frameWidth = Math.max(1, frame.getWidth());
-
-        if (decks != null) {
-            int deckWidth = decks.getWidth() > 0
-                    ? decks.getWidth()
-                    : (int) (cardSize / 225.0 * 175);
-            deckWidthRatio = (double) deckWidth / (double) frameWidth;
-            decks.setBackgroundImage(prefix + "files/backgroundfull.PNG",
-                    697.0 / 1200.0, 106.0 / 1200.0, deckWidthRatio, 0.0);
-        }
-
-        if (controlPanel != null) {
-            int controlWidth = controlPanel.getWidth() > 0
-                    ? controlPanel.getWidth()
-                    : (int) (cardSize / 225.0 * 175);
-            controlPanelWidthRatio = (double) controlWidth / (double) frameWidth;
-            controlPanelStartXRatio = 1.0 - controlPanelWidthRatio;
-            controlPanel.setBackgroundImage(prefix + "files/backgroundfull.PNG",
-                    controlPanelHeightRatio, controlPanelStartYRatio,
-                    controlPanelWidthRatio, controlPanelStartXRatio);
-        }
-
         if (board != null) {
-            double deckRef = decks != null && decks.getWidth() > 0
-                    ? (double) decks.getWidth()
-                    : (double) (cardSize / 225.0 * 175);
-            board.setRefs(deckRef, (double) frameWidth);
-            board.draw();
+            board.reset();
+            startOpeningDeal();
         }
     }
 
-	private void setLabel(JLabel j) {
-		j.setText("<html><body>" + election.p1Score() + "<br><br>" + election.p2Score() + "</body></html>");
-		j.repaint();
-	}
+    private void coverLocalHands() {
+        matchScreenPanel.openingDeal.finish();
+        matchScreenPanel.playerSlide.finish();
+        clearKeyboardSelection();
+        Player seat = election.getActivePlayer();
+        user_cards.hideCards(seat.getHand().size());
+        up.hideCards(seat.getPolicies().size());
+    }
+
+    private void passBackToFirstPlayer() {
+        CustomDialog.showCustomDialog(frame, "Please pass the computer to Player 1.",
+                "files/roundtitle.PNG", new String[] { "Ok" }, "settings", 0.5, 1);
+    }
+
+    private void showRestartedClassicMatch(boolean passToFirst) {
+        matchScreenPanel.playerSlide.finish();
+        board.reset();
+        setLabel(statusLabel);
+        if (passToFirst) {
+            setOpponentHandSize(election.getPlayer2().getHand().size());
+            coverLocalHands();
+            passBackToFirstPlayer();
+        }
+        user_cards.reset();
+        up.reset();
+        startOpeningDeal();
+    }
+
+    private void setOpponentHandSize(int count) {
+        if (aiCardsPanel.getComponentCount() == count) return;
+        aiCardsPanel.removeAll();
+        ImageIcon back = getScaledResourceIcon("files/aicard.PNG", (int) (.266666667 * cardSize),
+                (int) (.351111111 * cardSize));
+        for (int i = 0; i < count; i++) aiCardsPanel.add(new OpeningHandDeal.CardLabel(back));
+        for (int i = 0; i < 3 && count > 0; i++) {
+            matchScreenPanel.setHandCard(i, (JLabel) aiCardsPanel.getComponent(Math.max(0, count - 1 - i)));
+        }
+        aiCardsPanel.revalidate();
+        aiCardsPanel.doLayout();
+        // The hand is transparent. Repaint the table under the old five-card footprint as well.
+        matchScreenPanel.repaint(aiCardsPanel.getBounds());
+    }
+
+    private void startOpeningDeal() {
+        setOpponentHandSize(election.getPlayer2().getHand().size());
+        dealRoundCards(true);
+    }
+
+    private void dealRoundCards(boolean opening) {
+        if (twoplayermode) setOpponentHandSize(election.getPlayer2().getHand().size());
+        frame.validate();
+        if (!opening && swapmode && up.getComponentCount() >= 2) {
+            // Both draws are appended, even if they duplicate a policy already in the hand.
+            int last = up.getComponentCount() - 1;
+            Rectangle newCards = up.getComponent(last - 1).getBounds().union(up.getComponent(last).getBounds());
+            up.scrollRectToVisible(newCards);
+        }
+        matchScreenPanel.openingDeal.start(aiCardsPanel, swapmode ? up : user_cards, swapmode,
+                election.getPlayer1(), election.getPlayer2(), opening,
+                () -> GameAudioManager.playSoundEffect(prefix + "files/cardplay.MP3"));
+        matchScreenPanel.electionCards.deal(board.electionSlot);
+    }
+
+    private ImageIcon inspectionFace(Card card) {
+        return getScaledCardIcon(card, (int) (0.888888889 * cardSize * 1.75),
+                (int) (1.17777778 * cardSize * 1.75));
+    }
+
+    private void showPlayedRoundResult() {
+        RoundInspectionPane inspection = new RoundInspectionPane(frame, this::inspectionFace);
+        try {
+            int result = revealPlayedRound(inspection);
+            if (twoplayermode) election.flipPlayer();
+            if (result == 1) {
+                CustomDialog.showElectionDetails(frame, election.getMessage(), inspection);
+            }
+        } finally {
+            matchScreenPanel.roundReveal = null;
+            matchScreenPanel.repaint();
+        }
+    }
+
+    private int revealPlayedRound(RoundInspectionPane inspection) {
+        Election year = election.getElection();
+        President first = election.getPlayer1Card(), second = election.getPlayer2Card();
+        ArrayList<Policy> firstPolicies = new ArrayList<>(election.getPinned1());
+        ArrayList<Policy> secondPolicies = new ArrayList<>(election.getPinned2());
+        RoundScoreBreakdown tally = new RoundScoreBreakdown(year, first, firstPolicies, second, secondPolicies);
+        RoundReveal reveal = new RoundReveal(matchScreenPanel, tally, board.playerSlots, board.opponentSlots,
+                election.getTurn());
+        matchScreenPanel.roundReveal = reveal;
+        board.flipCPU();
+        board.draw();
+        frame.validate();
+
+        return CustomDialog.showElectionReveal(frame, reveal, () -> {
+            // Resolve once, on announcement, including a possible coin toss and achievement awards.
+            election.playRound(first, firstPolicies, second, secondPolicies);
+            board.draw();
+            frame.validate();
+            Player one = election.getPlayer1(), two = election.getPlayer2();
+            statusLabel.animateScores(one.getName(), one.getWins(), two.getName(), two.getWins());
+            WonElectionRack winner = election.getLastWinner() ? firstElectionRack : secondElectionRack;
+            CardInspection.identify(board.electionSlot, null);
+            matchScreenPanel.electionCards.capture(board.electionSlot, year, winner);
+            election.finishRound();
+            return election.getMessage().split("\n", 2)[0];
+        }, inspection);
+    }
+
+    private void setLabel(MatchScoreboard scoreboard) {
+        Player first = election.getPlayer1();
+        Player second = election.getPlayer2();
+        scoreboard.setScores(first.getName(), first.getWins(), second.getName(), second.getWins());
+    }
 
 	private void bindButtonShortcut(JFrame frame, int keyCode, String actionName, JButton button) {
 	    frame.getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
@@ -4183,26 +3676,33 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	        @Override
 	        public void actionPerformed(ActionEvent e) {
 	            if (shouldTriggerControlButtonFromKey(frame, button)) {
-	                button.doClick();
+                    if (up.draggedPolicy != null) up.paintCards();
+                    if (user_cards.draggedCard != null) user_cards.paintCards();
+	                button.doClick(0);
 	            }
 	        }
 	    });
 	}
 
 	private void bindGameKeyboardAction(JFrame frame, int keyCode, String actionName, final Runnable action) {
-	    frame.getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
-	            KeyStroke.getKeyStroke(keyCode, 0),
-	            actionName
-	    );
-
-	    frame.getRootPane().getActionMap().put(actionName, new AbstractAction() {
+	    KeyStroke key = KeyStroke.getKeyStroke(keyCode, 0);
+	    Action binding = new AbstractAction() {
 	        @Override
 	        public void actionPerformed(ActionEvent e) {
-	            if (shouldTriggerGameKeyboardAction(frame)) {
-	                action.run();
-	            }
+	            if (shouldTriggerGameKeyboardAction(frame) && user_cards.draggedCard == null
+                        && up.draggedPolicy == null) action.run();
 	        }
-	    });
+	    };
+	    JRootPane root = frame.getRootPane();
+	    root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(key, actionName);
+	    root.getActionMap().put(actionName, binding);
+
+	    // Swing otherwise consumes the arrows as scrollbar commands when this hand has focus.
+	    userPoliciesScrollPane.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(key, actionName);
+	    userPoliciesScrollPane.getActionMap().put(actionName, binding);
+	    JScrollBar bar = userPoliciesScrollPane.getHorizontalScrollBar();
+	    bar.getInputMap(JComponent.WHEN_FOCUSED).put(key, actionName);
+	    bar.getActionMap().put(actionName, binding);
 	}
 
 	private boolean shouldTriggerControlButtonFromKey(JFrame frame, JButton button) {
@@ -4219,8 +3719,7 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	}
 
 	private boolean shouldTriggerGameKeyboardAction(JFrame frame) {
-	    // Don't allow keyboard shortcuts while still on the home/loading screen.
-	    if (starting) {
+	    if (starting || matchScreenPanel == null || !matchScreenPanel.isShowing()) {
 	        return false;
 	    }
 
@@ -4289,29 +3788,25 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	    }
 	}
 
-	private boolean isKeyboardSelectedPresident(int index) {
-	    return keyboardSelectionActive && !swapmode && keyboardSelectedIndex == index;
-	}
-
-	private boolean isKeyboardSelectedPolicy(int index) {
-	    return keyboardSelectionActive && swapmode && keyboardSelectedIndex == index;
-	}
-
-	private void repaintVisibleKeyboardHand() {
+	private void updateKeyboardHighlight(HandFanPanel hand) {
 	    normalizeKeyboardSelectionForCurrentHand();
-
-	    if (swapmode) {
-	        if (up != null) {
-	            up.paintCards();
-	            up.revalidate();
-	            up.repaint();
-	        }
-	    } else {
-	        if (user_cards != null) {
-	            user_cards.paintCards();
-	            user_cards.revalidate();
-	            user_cards.repaint();
-	        }
+	    JLabel selected = null;
+	    if (keyboardSelectionActive && hand != null && keyboardSelectedIndex < hand.getComponentCount()) {
+	        selected = (JLabel) hand.getComponent(keyboardSelectedIndex);
+	    }
+	    if (selected != highlightedHandCard) {
+	        if (highlightedHandCard != null) highlightedHandCard.setBorder(null);
+	        highlightedHandCard = selected;
+	        if (selected != null) selected.setBorder(new LineBorder(KEYBOARD_SELECTION_COLOR,
+	                Math.max(3, (int) (4 * (cardSize / 275.0)))));
+	    }
+	    if (selected == null) return;
+	    hand.cancelFan();
+	    if (hand.isShowing()) {
+	        // Pinning a card changes the row width. Lay out the new row before reading its bounds.
+	        if (swapmode) userPoliciesScrollPane.getViewport().doLayout();
+	        hand.doLayout();
+	        if (swapmode) hand.scrollRectToVisible(selected.getBounds());
 	    }
 	}
 
@@ -4330,185 +3825,94 @@ public class RunElectionGameCombined implements Runnable, CampaignMatchLauncher,
 	    }
 
 	    keyboardSelectionActive = true;
-	    repaintVisibleKeyboardHand();
+	    updateKeyboardHighlight(swapmode ? up : user_cards);
 	}
 
 	private void playKeyboardSelectedCard() {
-	    if (!keyboardSelectionActive) {
-	        return;
-	    }
-
-	    normalizeKeyboardSelectionForCurrentHand();
-
-	    if (keyboardSelectedIndex < 0 || keyboardSelectedIndex >= getVisibleKeyboardHandSize()) {
-	        clearKeyboardSelection();
-	        return;
-	    }
-
-	    if (swapmode) {
-	        playSelectedPolicyFromKeyboard();
-	    } else {
-	        playSelectedPresidentFromKeyboard();
-	    }
-
-	    normalizeKeyboardSelectionForCurrentHand();
-	    repaintVisibleKeyboardHand();
+	    if (!keyboardSelectionActive) return;
+	    updateKeyboardHighlight(swapmode ? up : user_cards);
+	    if (highlightedHandCard == null) return;
+	    int index = keyboardSelectedIndex;
+	    if (swapmode) playPolicyFromHand(election.getActivePlayer().getPolicies().get(index), index);
+	    else playPresidentFromHand(election.getActivePlayer().getHand().get(index), index);
 	}
 
-	private void playSelectedPresidentFromKeyboard() {
-	    List<President> hand = election.getActivePlayer().getHand();
-	    if (keyboardSelectedIndex < 0 || keyboardSelectedIndex >= hand.size()) {
-	        return;
-	    }
+    private Rectangle dragBounds(HandFanPanel hand, MouseEvent release, Point offset, ImageIcon icon) {
+        return SwingUtilities.convertRectangle(hand,
+                new Rectangle(release.getX() - offset.x, release.getY() - offset.y,
+                        icon.getIconWidth(), icon.getIconHeight()), matchScreenPanel);
+    }
 
-	    President selectedPresident = hand.get(keyboardSelectedIndex);
+    private void playPresidentFromHand(President card, int index) {
+        playPresidentFromHand(card, index, null);
+    }
 
-	    if (election.getActivePinCard() != null) {
-	        election.getActivePlayer().add(election.getActivePinCard());
-	    }
+    private void playPresidentFromHand(President card, int index, Rectangle drop) {
+        President previous = election.getActivePinCard();
+        Player active = election.getActivePlayer();
+        active.getHand().remove(index);
+        if (previous != null) active.add(previous);
+        election.activePinCard(card);
+        board.drawPlacement(user_cards, index, drop, 0, -1, previous == null ? -1 : 0);
+    }
 
-	    election.activePinCard(selectedPresident);
-	    election.getActivePlayer().place(selectedPresident);
+    private void playPolicyFromHand(Policy card, int index) {
+        List<Policy> pinned = election.getActivePinnedPolicies();
+        int slot = pinned.get(0) != null && pinned.get(1) == null ? 1 : 0;
+        playPolicyFromHand(card, index, slot, null);
+    }
 
-	    if (keyboardPlayer != null) {
-	        keyboardPlayer.playSoundEffect(prefix + "files/cardplay.MP3");
-	    }
+    private boolean playPolicyFromHand(Policy card, int index, int slot, Rectangle drop) {
+        int other = 1 - slot;
+        List<Policy> pinned = election.getActivePinnedPolicies();
+        Policy previous = pinned.get(slot), neighbor = pinned.get(other);
+        boolean full = previous != null && neighbor != null;
+        if ((neighbor != null && neighbor.sameCategory(card))
+                || (previous != null && (drop == null || !full) && previous.sameCategory(card))) {
+            CustomDialog.showCustomDialog(board.getParent(),
+                    "Error: you can't play the same or opposite policy together!",
+                    prefix + "files/errortitle.PNG", new String[]{"Ok"}, "error", 0.5, 1.0);
+            return false;
+        }
 
-	    if (board != null) {
-	        board.draw();
-	    }
-	}
-
-	private void playSelectedPolicyFromKeyboard() {
-	    List<Policy> hand = election.getActivePlayer().getPolicies();
-	    if (keyboardSelectedIndex < 0 || keyboardSelectedIndex >= hand.size()) {
-	        return;
-	    }
-
-	    Policy selectedPolicy = hand.get(keyboardSelectedIndex);
-
-	    if ((election.getActivePinnedPolicies().get(0) != null
-	            && election.getActivePinnedPolicies().get(0).sameCategory(selectedPolicy))
-	            || (election.getActivePinnedPolicies().get(1) != null
-	            && election.getActivePinnedPolicies().get(1).sameCategory(selectedPolicy))) {
-	        CustomDialog.showCustomDialog(
-	                board.getParent(),
-	                "Error: you can't play the same or opposite policy together!",
-	                prefix + "files/errortitle.PNG",
-	                new String[]{"Ok"},
-	                "error",
-	                0.5,
-	                1.0
-	        );
-	        return;
-	    }
-
-	    if (election.getActivePinnedPolicies().get(0) == null) {
-	        election.pinActivePolicy(election.getActivePlayer().place(selectedPolicy), 0);
-	    } else if (election.getActivePinnedPolicies().get(1) == null) {
-	        election.pinActivePolicy(election.getActivePlayer().place(selectedPolicy), 1);
-	    } else {
-	        Policy removedPolicy = election.pinActivePolicy(election.getActivePlayer().place(selectedPolicy));
-	        if (removedPolicy != null) {
-	            election.getActivePlayer().add(removedPolicy);
-	        }
-	    }
-
-	    if (keyboardPlayer != null) {
-	        keyboardPlayer.playSoundEffect(prefix + "files/cardplay.MP3");
-	    }
-
-	    if (board != null) {
-	        board.draw();
-	    }
-	}
+        Player active = election.getActivePlayer();
+        active.getPolicies().remove(index);
+        int shiftedFrom = -1, returnedFrom = -1;
+        if (full && drop == null) {
+            // Automatic play rotates upper to lower and returns the old lower card.
+            active.add(election.pinActivePolicy(card));
+            shiftedFrom = 1;
+            returnedFrom = 2;
+        } else {
+            election.pinActivePolicy(card, slot);
+            if (full) {
+                active.add(previous);
+                returnedFrom = slot + 1;
+            } else if (previous != null) {
+                election.pinActivePolicy(previous, other);
+                shiftedFrom = slot + 1;
+            }
+        }
+        board.drawPlacement(up, index, drop, slot + 1, shiftedFrom, returnedFrom);
+        return true;
+    }
 
 	private void recallCardFromBoardOrClearSelection() {
-	    boolean recalledCard;
-
-	    if (swapmode) {
-	        recalledCard = recallPolicyFromBoard();
-	    } else {
-	        recalledCard = recallPresidentFromBoard();
-	    }
-
 	    clearKeyboardSelection();
-
-	    if (!recalledCard) {
-	        return;
+	    // The lower policy comes back first, as before. Clicking can recall either slot.
+	    int slot = 0;
+	    if (swapmode || election.getActivePinCard() == null) {
+	        slot = election.getActivePinnedPolicies().get(1) != null ? 2 : 1;
 	    }
-
-	    if (board != null) {
-	        board.draw();
-	    }
-
-	    if (swapmode) {
-	        if (up != null) {
-	            up.paintCards();
-	        }
-	    } else {
-	        if (user_cards != null) {
-	            user_cards.paintCards();
-	        }
-	    }
-	}
-
-	private boolean recallPresidentFromBoard() {
-	    if (election.getActivePinCard() == null) {
-	        return false;
-	    }
-
-	    election.getActivePlayer().add(election.getActivePinCard());
-	    election.activePinCard(null);
-
-	    if (keyboardPlayer != null) {
-	        keyboardPlayer.playSoundEffect(prefix + "files/cardplay.MP3");
-	    }
-
-	    return true;
-	}
-
-	private boolean recallPolicyFromBoard() {
-	    int slotToRecall = -1;
-
-	    // Prefer the bottom policy slot first, then the top slot.
-	    if (election.getActivePinnedPolicies().get(1) != null) {
-	        slotToRecall = 1;
-	    } else if (election.getActivePinnedPolicies().get(0) != null) {
-	        slotToRecall = 0;
-	    }
-
-	    if (slotToRecall == -1) {
-	        return false;
-	    }
-
-	    Policy removedPolicy = election.pinActivePolicy(null, slotToRecall);
-	    if (removedPolicy != null) {
-	        election.getActivePlayer().add(removedPolicy);
-	    }
-
-	    if (keyboardPlayer != null) {
-	        keyboardPlayer.playSoundEffect(prefix + "files/cardplay.MP3");
-	    }
-
-	    return true;
+	    board.recallCard(slot);
 	}
 
 	private void clearKeyboardSelection() {
-	    boolean hadSelection = keyboardSelectionActive || keyboardSelectedIndex != -1;
-
 	    keyboardSelectionActive = false;
 	    keyboardSelectedIndex = -1;
-
-	    if (hadSelection) {
-	        if (user_cards != null) {
-	            user_cards.paintCards();
-	            user_cards.repaint();
-	        }
-	        if (up != null) {
-	            up.paintCards();
-	            up.repaint();
-	        }
+	    if (highlightedHandCard != null) {
+	        highlightedHandCard.setBorder(null);
+	        highlightedHandCard = null;
 	    }
 	}
 }

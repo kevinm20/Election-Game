@@ -34,15 +34,8 @@ public class Election extends Card {
         return region;
     }
 
-    // Helper methods and then methods to get the score of an election based on what
-    // the player played
-    int getPolMatch(Policy p) {
-        if (mainIssue.equals(p.getCategory())) {
-            return 3;
-        } else if (side1.equals(p.getCategory()) || side2.equals(p.getCategory())) {
-            return 2;
-        }
-        return 0;
+    int getPolMatch(Policy policy) {
+        return RoundScoreBreakdown.issuePoints(this, policy, 0, null);
     }
 
     int getScore(President pres) {
@@ -50,69 +43,43 @@ public class Election extends Card {
     }
 
     int getScore(President pres, Policy p1, Policy p2) {
-        int score = pres.checkScore(this.att1, this.att2, this.region);
-        score = score + pres.checkMatch(p1) + pres.checkMatch(p2) + getPolMatch(p1)
-                + getPolMatch(p2);
-        return score;
+        return RoundScoreBreakdown.score(this, pres, p1, p2, null);
     }
 
-    /*
-     * Because this method below is only used for the AI, I gave a 1 point boost for
-     * ideology match.
-     * Since the AI "knows" its guesses are imperfect, it ended up being to have it
-     * weight ideology matches over side issues.
-     */
-    int getScore(President pres, Policy p1) {
-        int score = pres.checkScore(this.att1, this.att2, this.region);
-        score = score + pres.checkMatch(p1) + getPolMatch(p1);
-        if (pres.checkMatch(p1) > 0) {
-            score++;
-        }
-        return score;
+    int getScore(President pres, Policy policy) {
+        return getScore(pres) + aiPolicyBonus(pres, policy);
+    }
+
+    // The AI gives a matching policy an extra point when choosing its pair.
+    int aiPolicyBonus(President pres, Policy policy) {
+        int match = pres.checkMatch(policy);
+        return match + getPolMatch(policy) + (match > 0 ? 1 : 0);
     }
 
     boolean getWinner(President user, Policy p1, Policy p2, President cpu, Policy p3, Policy p4) {
         if (user == null || cpu == null) {
             throw new IllegalArgumentException();
         }
-
-        int userScore = getScore(user, p1, p2);
-        int cpuScore = getScore(cpu, p3, p4);
-
-        if (userScore > cpuScore) {
-            return true;
-        } else if (userScore < cpuScore) {
-            return false;
-        } else if (user.getTieBreaker() > cpu.getTieBreaker()) {
-            return true;
-        } else if (user.getTieBreaker() < cpu.getTieBreaker()) {
-            return false;
-        } else {
-            return Math.random() > .5;
-        }
+        return firstPlayerWins(user, getScore(user, p1, p2), cpu, getScore(cpu, p3, p4));
     }
 
-    // I kept this method in for my earlier tests before I implemented policies, I
-    // don't want to delete all those tests so I kept this in.
     boolean getWinner(President user, President cpu) {
         if (user == null || cpu == null) {
             throw new IllegalArgumentException();
         }
+        return firstPlayerWins(user, getScore(user), cpu, getScore(cpu));
+    }
 
-        int userScore = user.checkScore(this.att1, this.att2, this.region);
-        int cpuScore = cpu.checkScore(this.att1, this.att2, this.region);
-
-        if (userScore > cpuScore) {
-            return true;
-        } else if (userScore < cpuScore) {
-            return false;
-        } else if (user.getTieBreaker() > cpu.getTieBreaker()) {
-            return true;
-        } else if (user.getTieBreaker() < cpu.getTieBreaker()) {
-            return false;
-        } else {
-            return Math.random() > .5;
+    boolean firstPlayerWins(President first, int firstScore, President second, int secondScore) {
+        if (firstScore != secondScore) {
+            return firstScore > secondScore;
         }
+        int firstTotal = first.getTieBreaker();
+        int secondTotal = second.getTieBreaker();
+        if (firstTotal != secondTotal) {
+            return firstTotal > secondTotal;
+        }
+        return Math.random() > .5;
     }
 
     public String getMain() {

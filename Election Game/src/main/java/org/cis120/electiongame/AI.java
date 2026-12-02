@@ -212,16 +212,18 @@ public class AI extends Player {
             // The "potential points" is a reasonable highest point a president can get
             // normally (not for this specific election).
             int potentialPoints = curr.getBestAttributes() + 9;
+            int attributeScore = e.getScore(curr);
 
-            int high1 = 0;
-            int high2 = 0;
+            // A legal policy can score zero for a low-rated card and still be the best choice.
+            int high1 = Integer.MIN_VALUE;
+            int high2 = Integer.MIN_VALUE;
             Policy p1 = null;
             Policy p2 = null;
 
             // iterate through all policies, and find which ones would give the highest
             // score to AI
             for (Policy pol : super.getPolicies()) {
-                int score = e.getScore(curr, pol);
+                int score = attributeScore + e.aiPolicyBonus(curr, pol);
                 if (score > high1) {
                     // The same category makes sure the AI doesn't play the same/opposite policies
                     if (pol.sameCategory(p1)) {
@@ -246,17 +248,10 @@ public class AI extends Player {
              * but would "waste" him in the first round if the election doesn't have good
              * desired attributes for him.
              */
-            int potentialGap = potentialPoints - e.getScore(curr, p1, p2);
-
+            int roundScore = e.getScore(curr, p1, p2);
+            int potentialGap = potentialPoints - roundScore;
             int potentialPenalty = (int) Math.round((1 - (double) opponentWins / 2) * potentialGap);
-
-            // For testing
-            // System.out.println(
-            // "Current max: " + e.getScore(curr, p1, p2) + " Gap: " + potentialGap
-            // + " Penalty: " + potentialPenalty
-            // );
-
-            pointMap.put(curr, e.getScore(curr, p1, p2) - potentialPenalty);
+            pointMap.put(curr, roundScore - potentialPenalty);
 
             ArrayList<Policy> list = new ArrayList<Policy>();
             if (p1 == null || p2 == null) {

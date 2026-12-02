@@ -20,28 +20,28 @@ public class CampaignTournament {
     public static final String SCOPE_ERA = "ERA";
     public static final String SCOPE_TAG = "TAG";
 
-    public static final int REQUIRED_TOURNAMENT_CARDS = 10;
-    public static final int REQUIRED_ERA_CARDS = REQUIRED_TOURNAMENT_CARDS;
-    public static final int REQUIRED_TAG_CARDS = REQUIRED_TOURNAMENT_CARDS;
+    public static final int REQUIRED_TOURNAMENT_CARDS = CampaignEconomy.REQUIRED_TOURNAMENT_CARDS;
+    public static final int REQUIRED_ERA_CARDS = CampaignEconomy.REQUIRED_ERA_CARDS;
+    public static final int REQUIRED_TAG_CARDS = CampaignEconomy.REQUIRED_TAG_CARDS;
 
-    public static final int ACTIVE_ERA_TOURNAMENT_COUNT = 3;
-    public static final int ACTIVE_TAG_TOURNAMENT_COUNT = 3;
+    public static final int ACTIVE_ERA_TOURNAMENT_COUNT = CampaignEconomy.ACTIVE_TOURNAMENT_ERA_COUNT;
+    public static final int ACTIVE_TAG_TOURNAMENT_COUNT = CampaignEconomy.ACTIVE_TOURNAMENT_TAG_COUNT;
 
-    public static final int ROUND_1_WIN_PC = 10000;
-    public static final int ROUND_2_WIN_PC = 20000;
-    public static final int ROUND_3_WIN_PC = 55000;
+    public static final int ROUND_1_WIN_PC = CampaignEconomy.TOURNAMENT_ROUND_1_WIN_PC;
+    public static final int ROUND_2_WIN_PC = CampaignEconomy.TOURNAMENT_ROUND_2_WIN_PC;
+    public static final int ROUND_3_WIN_PC = CampaignEconomy.TOURNAMENT_ROUND_3_WIN_PC;
 
-    public static final double SOUVENIR_MIN_RATING = 0.0;
-    public static final double SOUVENIR_MAX_RATING = 3.99;
+    public static final double SOUVENIR_MIN_RATING = CampaignEconomy.TOURNAMENT_SOUVENIR_MIN_RATING;
+    public static final double SOUVENIR_MAX_RATING = CampaignEconomy.TOURNAMENT_SOUVENIR_MAX_RATING;
 
-    public static final double CHAMPION_MIN_RATING = 4.0;
-    public static final double CHAMPION_MAX_RATING = 10.0;
+    public static final double CHAMPION_MIN_RATING = CampaignEconomy.TOURNAMENT_CHAMPION_MIN_RATING;
+    public static final double CHAMPION_MAX_RATING = CampaignEconomy.TOURNAMENT_CHAMPION_MAX_RATING;
 
-    public static final double TOURNAMENT_DUPLICATE_SALE_PERCENT = 1.0;
+    public static final double TOURNAMENT_DUPLICATE_SALE_PERCENT = CampaignEconomy.TOURNAMENT_DUPLICATE_SALE_PERCENT;
 
-    public static final String ROUND_1_DIFFICULTY = "Easy";
-    public static final String ROUND_2_DIFFICULTY = "Medium";
-    public static final String ROUND_3_DIFFICULTY = "Hard";
+    public static final String ROUND_1_DIFFICULTY = CampaignEconomy.TOURNAMENT_ROUND_1_DIFFICULTY;
+    public static final String ROUND_2_DIFFICULTY = CampaignEconomy.TOURNAMENT_ROUND_2_DIFFICULTY;
+    public static final String ROUND_3_DIFFICULTY = CampaignEconomy.TOURNAMENT_ROUND_3_DIFFICULTY;
 
     private static final String[] ERA_TAG_NAMES = {
         "Founding Era",
@@ -412,25 +412,11 @@ public class CampaignTournament {
     }
 
     public String getRoundDifficulty(int roundNumber) {
-        if (roundNumber == 1) {
-            return ROUND_1_DIFFICULTY;
-        } else if (roundNumber == 2) {
-            return ROUND_2_DIFFICULTY;
-        } else if (roundNumber == 3) {
-            return ROUND_3_DIFFICULTY;
-        }
-        throw new IllegalArgumentException("Tournament round must be 1, 2, or 3.");
+        return CampaignEconomy.getTournamentRoundDifficulty(roundNumber);
     }
 
     public int getRoundWinPC(int roundNumber) {
-        if (roundNumber == 1) {
-            return ROUND_1_WIN_PC;
-        } else if (roundNumber == 2) {
-            return ROUND_2_WIN_PC;
-        } else if (roundNumber == 3) {
-            return ROUND_3_WIN_PC;
-        }
-        throw new IllegalArgumentException("Tournament round must be 1, 2, or 3.");
+        return CampaignEconomy.getTournamentRoundWinPC(roundNumber);
     }
 
     public String getSouvenirPackName() {

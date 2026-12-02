@@ -24,6 +24,7 @@ public class RunElectionGame2Player implements Runnable {
     int cardSize = 225;
 
     public void run() {
+        GameScrollBarUI.installDefaults(cardSize);
 
         // Top-level frame in which game components live
         final JFrame frame = new JFrame("Election Game");
@@ -97,16 +98,16 @@ public class RunElectionGame2Player implements Runnable {
         final JPanel control_panel = new JPanel();
         frame.add(control_panel, BorderLayout.EAST);
 
-        final JButton play = new JButton("Play");
+        final JButton play = MatchedWalnutArt.action("Play", null, false, 175, 58);
         play.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
 
                 if (election.getActivePinCard() == null
                         || election.getActivePinnedPolicies().get(0) == null
                         || election.getActivePinnedPolicies().get(1) == null) {
-                    JOptionPane.showMessageDialog(
-                            board, "Error: you haven't played all cards!", "Error",
-                            JOptionPane.ERROR_MESSAGE
+                    CustomDialog.showCustomDialog(
+                            board, "Error: you haven't played all cards!",
+                            "files/errortitle.PNG", new String[] { "Ok" }, "error", 0.5, 1.0
                     );
                 } else {
                     if (election.getTurn()) {
@@ -114,17 +115,17 @@ public class RunElectionGame2Player implements Runnable {
                         user_cards.hideCards();
                         up.hideCards();
                         board.draw();
-                        JOptionPane
-                                .showMessageDialog(board, "Please pass the computer to Player 2.");
+                        CustomDialog.showCustomDialog(board, "Please pass the computer to Player 2.",
+                                "files/roundtitle.PNG", new String[] { "Ok" }, "settings", 0.5, 1.0);
                         user_cards.paintCards();
                         up.paintCards();
                         board.draw();
                     } else {
                         user_cards.hideCards();
                         up.hideCards();
-                        JOptionPane
-                                .showMessageDialog(
-                                        board, "Click 'OK' when both players are ready!"
+                        CustomDialog.showCustomDialog(
+                                        board, "Click 'OK' when both players are ready!",
+                                        "files/roundtitle.PNG", new String[] { "Ok" }, "settings", 0.5, 1.0
                                 );
 
                         election.printGameState();
@@ -143,19 +144,21 @@ public class RunElectionGame2Player implements Runnable {
                                 election.getPlayer2Card(), election.getPinned2()
                         );
 
-                        JOptionPane.showMessageDialog(ai_cards, election.getMessage());
+                        CustomDialog.showCustomDialog(ai_cards, election.getMessage(),
+                                null, new String[] { "Ok" }, "round");
 
                         if (election.checkWinner() == 1) {
-                            JOptionPane.showMessageDialog(
+                            CustomDialog.showCustomDialog(
                                     board,
                                     election.getPlayer1().getName() + " has won!!! "
-                                            + election.finalScore(true)
+                                            + election.finalScore(true),
+                                    null, new String[] { "Ok" }, "round"
                             );
                             status.setText(election.currentScore());
                             status.repaint();
-                            JOptionPane
-                            .showMessageDialog(
-                                    board, "Please pass the computer to Player 1."
+                            CustomDialog.showCustomDialog(
+                                    board, "Please pass the computer to Player 1.",
+                                    "files/roundtitle.PNG", new String[] { "Ok" }, "settings", 0.5, 1.0
                             ); 
                             election.reset();
                             user_cards.reset();
@@ -165,16 +168,17 @@ public class RunElectionGame2Player implements Runnable {
                             status.setText(election.currentScore());
                             status.repaint();
                         } else if (election.checkWinner() == 2) {
-                            JOptionPane.showMessageDialog(
+                            CustomDialog.showCustomDialog(
                                     board,
                                     election.getPlayer2().getName() + " has won!!! "
-                                            + election.finalScore(false)
+                                            + election.finalScore(false),
+                                    null, new String[] { "Ok" }, "round"
                             );
                             status.setText(election.currentScore());
                             status.repaint();
-                            JOptionPane
-                            .showMessageDialog(
-                                    board, "Please pass the computer to Player 1."
+                            CustomDialog.showCustomDialog(
+                                    board, "Please pass the computer to Player 1.",
+                                    "files/roundtitle.PNG", new String[] { "Ok" }, "settings", 0.5, 1.0
                             ); 
                             election.reset();
                             user_cards.reset();
@@ -191,9 +195,9 @@ public class RunElectionGame2Player implements Runnable {
                         board.flipCPU();
                         election.flipPlayer();
                         board.draw();
-                        JOptionPane
-                                .showMessageDialog(
-                                        board, "Please pass the computer to Player 1."
+                        CustomDialog.showCustomDialog(
+                                        board, "Please pass the computer to Player 1.",
+                                        "files/roundtitle.PNG", new String[] { "Ok" }, "settings", 0.5, 1.0
                                 );      
                         user_cards.paintCards();
                         up.paintCards();
@@ -205,16 +209,16 @@ public class RunElectionGame2Player implements Runnable {
 
         });
 
-        final JButton undo = new JButton("Undo Cards");
+        final JButton undo = MatchedWalnutArt.action("Undo Cards", null, false, 175, 58);
         undo.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
 
                 if (election.getActivePinCard() == null
                         && election.getActivePinnedPolicies().get(0) == null
                         && election.getActivePinnedPolicies().get(1) == null) {
-                    JOptionPane.showMessageDialog(
-                            board, "Error: you haven't played a card", "Error",
-                            JOptionPane.ERROR_MESSAGE
+                    CustomDialog.showCustomDialog(
+                            board, "Error: you haven't played a card",
+                            "files/errortitle.PNG", new String[] { "Ok" }, "error", 0.5, 1.0
                     );
                 } else {
 
@@ -245,11 +249,12 @@ public class RunElectionGame2Player implements Runnable {
 
         });
 
-        final JButton reset = new JButton("Resign");
+        final JButton reset = MatchedWalnutArt.action("Resign", null, false, 175, 58);
         reset.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
-                JOptionPane.showMessageDialog(
-                        board, "You have resigned. " + election.finalScore(false)
+                CustomDialog.showCustomDialog(
+                        board, "You have resigned. " + election.finalScore(false),
+                        "files/resigntitle.PNG", new String[] { "Ok" }, "resign", 0.6, 1.0
                 );
                 election.reset();
                 status.setText(election.currentScore());
@@ -260,10 +265,10 @@ public class RunElectionGame2Player implements Runnable {
             }
         });
 
-        final JButton help = new JButton("Help");
+        final JButton help = MatchedWalnutArt.action("Help", null, false, 175, 58);
         help.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
-                JOptionPane.showMessageDialog(
+                CustomDialog.showCustomDialog(
                         board,
                         "Welcome to Election Game! First, I will explain how to play the game in s"
                                 + "hort, and then we'll dive into the details of each card. \n"
@@ -276,9 +281,10 @@ public class RunElectionGame2Player implements Runnable {
                                 + "en each round\n"
                                 +
                                 " and the game is best-of-five.\n" +
-                                "Now, we'll look at each type of card."
+                                "Now, we'll look at each type of card.",
+                        "files/helptitle.PNG", new String[] { "Ok" }, "settings", 1.5, 1.5
                 );
-                JOptionPane.showMessageDialog(
+                CustomDialog.showCustomDialog(
                         board,
                         "The first type of card is an ELECTION CARD. There is one for each US elec"
                                 + "tion historically. In the 'Context' section, the election will"
@@ -292,9 +298,10 @@ public class RunElectionGame2Player implements Runnable {
                                 + " of scoring will be explained last.\n"
                                 +
                                 "Finally, each election has a 'swing region', and if your Preside"
-                                + "nt is from the same region, you receive a bonus."
+                                + "nt is from the same region, you receive a bonus.",
+                        "files/helptitle.PNG", new String[] { "Ok" }, "settings", 1.5, 1.5
                 );
-                JOptionPane.showMessageDialog(
+                CustomDialog.showCustomDialog(
                         board,
                         "The next type of card is a PRESIDENT CARD. They are a combination of all"
                                 + " US presidents, and other prominent political figures. These ca"
@@ -329,9 +336,10 @@ public class RunElectionGame2Player implements Runnable {
                                 + "logy.\n"
                                 +
                                 "Finally, each candidate also has a 'Marquee Policy', which always"
-                                + " gives them a bonus if paired with the candidate."
+                                + " gives them a bonus if paired with the candidate.",
+                        "files/helptitle.PNG", new String[] { "Ok" }, "settings", 1.5, 1.5
                 );
-                JOptionPane.showMessageDialog(
+                CustomDialog.showCustomDialog(
                         board,
                         "Last, here is the specific breakdown of the scoring for each round: \n" +
                                 "First, add the two key attributes of the president card, based "
@@ -355,13 +363,14 @@ public class RunElectionGame2Player implements Runnable {
                                 "In case of a tie, the first tiebreaker is the sum of the "
                                 + "candidate's attributes, then just chosen randomly.\n"
                                 +
-                                "Good luck!"
+                                "Good luck!",
+                        "files/helptitle.PNG", new String[] { "Ok" }, "settings", 1.5, 1.5
                 );
             }
         });
 
         // Swaps between policies and presidents in view
-        final JButton swap = new JButton("Policies ->");
+        final JButton swap = MatchedWalnutArt.action("Policies ->", null, false, 175, 58);
         swap.addActionListener(new ActionListener() {
             boolean mode = true;
 
@@ -401,26 +410,29 @@ public class RunElectionGame2Player implements Runnable {
         user_cards.hideCards();
 
         // Start the game with inputs
-        String playername = JOptionPane.showInputDialog(
-                "Hello and welcome to the election game! Player 1, please enter your name: "
-                        + "(7 characters only, please)"
+        String playername = CustomDialog.showCancelableInputDialog(
+                frame, "Hello and welcome to the election game! Player 1, please enter your name: "
+                        + "(7 characters only, please)",
+                "files/setuptitle.PNG"
         );
         election.namePlayer(playername);
         status.setText(election.currentScore());
         status.repaint();
         
-        String player2name = JOptionPane.showInputDialog(
-                "Player 2, please enter your name: "
-                        + "(7 characters only, please)"
+        String player2name = CustomDialog.showCancelableInputDialog(
+                frame, "Player 2, please enter your name: "
+                        + "(7 characters only, please)",
+                "files/setuptitle.PNG"
         );
         election.namePlayer2(player2name);
         status.setText(election.currentScore());
         status.repaint();
 
-        JOptionPane.showMessageDialog(
+        CustomDialog.showCustomDialog(
                 board,
                 "To begin, please set your screen to fullscreen, and click the \"Help\" "
-                        + "\nbutton for the instructions if this is your first time playing!"
+                        + "\nbutton for the instructions if this is your first time playing!",
+                "files/helptitle.PNG", new String[] { "Ok" }, "settings", 0.65, 1.0
         );
         user_cards.paintCards();
     }
@@ -470,6 +482,7 @@ public class RunElectionGame2Player implements Runnable {
                                 )
                 );
                 final JButton usercd = new JButton(img);
+                DeckCaseArt.plainButton(usercd);
                 this.add(usercd);
                 usercd.setPreferredSize(
                         new Dimension(cardSize, (int) Math.round(1.32713755 * cardSize))
@@ -507,6 +520,7 @@ public class RunElectionGame2Player implements Runnable {
                                 )
                 );
                 final JButton usercd = new JButton(img);
+                DeckCaseArt.plainButton(usercd);
                 this.add(usercd);
                 usercd.setPreferredSize(
                         new Dimension(cardSize, (int) Math.round(1.32713755 * cardSize))
@@ -579,6 +593,7 @@ public class RunElectionGame2Player implements Runnable {
                                 )
                 );
                 final JButton usercd = new JButton(img);
+                DeckCaseArt.plainButton(usercd);
                 this.add(usercd);
                 usercd.setPreferredSize(
                         new Dimension(cardSize, (int) Math.round(1.32713755 * cardSize))
@@ -589,11 +604,10 @@ public class RunElectionGame2Player implements Runnable {
                         // Maintains the invariant that you can't play the same/opposite policies
                         if (election.getActivePinnedPolicies().get(0) != null
                                 && election.getActivePinnedPolicies().get(0).sameCategory(curr)) {
-                            JOptionPane.showMessageDialog(
+                            CustomDialog.showCustomDialog(
                                     board,
                                     "Error: you can't play the same or opposite policy together!",
-                                    "Error",
-                                    JOptionPane.ERROR_MESSAGE
+                                    "files/errortitle.PNG", new String[] { "Ok" }, "error", 0.5, 1.0
                             );
                         } else {
                             Policy pol = election
@@ -626,6 +640,7 @@ public class RunElectionGame2Player implements Runnable {
                                 )
                 );
                 final JButton usercd = new JButton(img);
+                DeckCaseArt.plainButton(usercd);
                 this.add(usercd);
                 usercd.setPreferredSize(
                         new Dimension(cardSize, (int) Math.round(1.32713755 * cardSize))

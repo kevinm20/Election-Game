@@ -6,9 +6,14 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * Stores the player's persistent Campaign Mode progress.
+ * v15.3 adds one unified CampaignCardRecord map for acquisition history.
+ * v15.5 applies compact playable-match usage summaries to those records.
  *
  * This class should stay UI-free: no Swing, no console input, no pack logic.
  * CampaignMode can use this object to ask, "what does the player have?" and
@@ -22,6 +27,7 @@ public class CampaignPlayer {
     private static final int ACTIVE_DECK_SIZE = 10;
     private static final int STARTING_HAND_SIZE = 5;
 
+    CampaignMatchHistory matchHistory = new CampaignMatchHistory();
     private String name;
     private int pc;
     private int wins;
@@ -34,6 +40,15 @@ public class CampaignPlayer {
     private Map<String, CampaignTournamentRecord> tournamentRecords;
     private CampaignLeagueSeason activeLeagueSeason;
     private Map<String, CampaignLeagueRecord> leagueRecords;
+    private Map<String, CampaignCardRecord> cardRecords;
+    // These counts exclude the permanent first copy in presidentCollection.
+    private final Map<String, Integer> duplicateCounts = new HashMap<>();
+    private final Map<String, Integer> setCompletions = new HashMap<>();
+    private final CampaignObjectiveProgress objectiveProgress = new CampaignObjectiveProgress();
+
+    public CampaignObjectiveProgress getObjectiveProgress() {
+        return objectiveProgress;
+    }
 
     /**
      * Creates a campaign player with 0 starting PC.
@@ -58,6 +73,7 @@ public class CampaignPlayer {
         this.tournamentRecords = new HashMap<String, CampaignTournamentRecord>();
         this.activeLeagueSeason = null;
         this.leagueRecords = new HashMap<String, CampaignLeagueRecord>();
+        this.cardRecords = new HashMap<String, CampaignCardRecord>();
     }
 
     /*** BASIC GETTERS / SETTERS ***/
@@ -465,12 +481,28 @@ public class CampaignPlayer {
     /*** PRESIDENT COLLECTION METHODS ***/
 
     /**
-     * Adds a President to the collection.
-     *
-     * Returns true if the card was new. Returns false if the player already owned
-     * the card or if the card was invalid.
+     * Compatibility overload for tests, simulators, and old callers that do not
+     * know how the card was acquired.
      */
     public boolean addPresident(President president) {
+        return addPresident(
+                president,
+                CampaignCardRecord.Source.UNKNOWN,
+                CampaignCardRecord.UNKNOWN_TIME,
+                CampaignCardRecord.UNKNOWN_TIME
+        );
+    }
+
+    /**
+     * Adds a new card and records its first acquisition for this Campaign save.
+     * A duplicate attempt never changes the original first-acquisition history.
+     */
+    public boolean addPresident(
+            President president,
+            CampaignCardRecord.Source source,
+            long acquiredAtCampaignMillis,
+            long acquiredAtEpochMillis
+    ) {
         if (president == null) {
             return false;
         }
@@ -478,27 +510,405 @@ public class CampaignPlayer {
             return false;
         }
 
-        presidentCollection.add(president);
+        recordNewPresident(president, source, acquiredAtCampaignMillis, acquiredAtEpochMillis);
         sortPresidentCollectionByAverage();
         updateActiveDeck();
         return true;
+    }
+
+    private void recordNewPresident(President president, CampaignCardRecord.Source source,
+            long acquiredAtCampaignMillis, long acquiredAtEpochMillis) {
+        presidentCollection.add(president);
+        CampaignCardRecord record = getOrCreateCardRecordInternal(president.getName());
+        record.recordFirstAcquisition(
+                source,
+                acquiredAtCampaignMillis,
+                acquiredAtEpochMillis
+        );
     }
 
     /**
      * Adds several Presidents and returns how many were actually new.
      */
     public int addPresidents(List<President> presidents) {
-        if (presidents == null) {
+        if (presidents == null || presidents.isEmpty()) {
             return 0;
         }
 
+        Set<String> ownedNames = new TreeSet<>(Comparator.nullsFirst(String.CASE_INSENSITIVE_ORDER));
+        for (President owned : presidentCollection) {
+            ownedNames.add(owned.getName());
+        }
         int newCards = 0;
         for (President president : presidents) {
-            if (addPresident(president)) {
+            if (president != null && ownedNames.add(president.getName())) {
+                recordNewPresident(president, CampaignCardRecord.Source.UNKNOWN,
+                        CampaignCardRecord.UNKNOWN_TIME, CampaignCardRecord.UNKNOWN_TIME);
                 newCards++;
             }
         }
+        if (newCards > 0) {
+            sortPresidentCollectionByAverage();
+            updateActiveDeck();
+        }
         return newCards;
+    }
+
+    public int getDuplicateCount(President president) {
+        return president == null ? 0 : getDuplicateCount(president.getName());
+    }
+
+    public int getDuplicateCount(String cardName) {
+        return duplicateCounts.getOrDefault(cardRecordKey(cardName), 0);
+    }
+
+    public boolean addDuplicate(President president) {
+        if (!ownsPresident(president)) {
+            return false;
+        }
+        return incrementCount(duplicateCounts, cardRecordKey(president.getName()));
+    }
+
+    /** Validates all quantities before spending any copies. The first copy is never available here. */
+    public boolean removeDuplicates(Map<String, Integer> requested) {
+        if (requested == null) {
+            return false;
+        }
+        Map<String, Integer> remaining = new HashMap<>();
+        for (Map.Entry<String, Integer> entry : requested.entrySet()) {
+            String key = cardRecordKey(entry.getKey());
+            Integer quantity = entry.getValue();
+            int available = duplicateCounts.getOrDefault(key, 0);
+            if (key.isEmpty() || remaining.containsKey(key) || quantity == null
+                    || quantity <= 0 || quantity > available) {
+                return false;
+            }
+            remaining.put(key, available - quantity);
+        }
+        for (Map.Entry<String, Integer> entry : remaining.entrySet()) {
+            if (entry.getValue() == 0) {
+                duplicateCounts.remove(entry.getKey());
+            } else {
+                duplicateCounts.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return true;
+    }
+
+    public int getSetCompletionCount(String setId) {
+        return setCompletions.getOrDefault(cardRecordKey(setId), 0);
+    }
+
+    public boolean recordSetCompletion(String setId) {
+        return incrementCount(setCompletions, cardRecordKey(setId));
+    }
+
+    private static boolean incrementCount(Map<String, Integer> counts, String key) {
+        int current = counts.getOrDefault(key, 0);
+        if (key.isEmpty() || current == Integer.MAX_VALUE) {
+            return false;
+        }
+        counts.put(key, current + 1);
+        return true;
+    }
+
+    String getDuplicateCountsSaveString() {
+        return encodeCounts(duplicateCounts);
+    }
+
+    String getSetCompletionsSaveString() {
+        return encodeCounts(setCompletions);
+    }
+
+    private static String encodeCounts(Map<String, Integer> counts) {
+        StringBuilder encoded = new StringBuilder();
+        for (Map.Entry<String, Integer> entry : new TreeMap<>(counts).entrySet()) {
+            if (encoded.length() > 0) {
+                encoded.append(';');
+            }
+            encoded.append(CampaignCardRecord.encodeText(entry.getKey())).append(':').append(entry.getValue());
+        }
+        return encoded.toString();
+    }
+
+    static Map<String, Integer> decodeCounts(String encoded) {
+        Map<String, Integer> result = new HashMap<>();
+        if (encoded == null || encoded.isEmpty()) {
+            return result;
+        }
+        for (String row : encoded.split(";", -1)) {
+            int split = row.indexOf(':');
+            if (split <= 0 || split == row.length() - 1) {
+                throw new IllegalArgumentException("invalid Set inventory entry");
+            }
+            String key = CampaignCardRecord.normalizeCardName(CampaignCardRecord.decodeText(row.substring(0, split)));
+            int count = Integer.parseInt(row.substring(split + 1));
+            if (key.isEmpty() || count <= 0 || result.put(key, count) != null) {
+                throw new IllegalArgumentException("invalid or repeated Set inventory count");
+            }
+        }
+        return result;
+    }
+
+    /** Called after ownership is restored. Cards removed from the catalog cannot supply duplicates. */
+    void loadSetInventory(Map<String, Integer> loadedDuplicates, Map<String, Integer> loadedCompletions) {
+        duplicateCounts.clear();
+        for (President owned : presidentCollection) {
+            String key = cardRecordKey(owned.getName());
+            Integer quantity = loadedDuplicates.get(key);
+            if (quantity != null) {
+                duplicateCounts.put(key, quantity);
+            }
+        }
+        setCompletions.clear();
+        setCompletions.putAll(loadedCompletions);
+    }
+
+    /** Inventory state affected by a pack opening, quicksell or Set redemption. */
+    static final class InventorySnapshot {
+        private final int pc;
+        private final List<President> owned;
+        private final Map<String, CampaignCardRecord> records;
+        private final Map<String, Integer> duplicates;
+        private final Map<String, Integer> completions;
+
+        private InventorySnapshot(CampaignPlayer player) {
+            pc = player.pc;
+            owned = new ArrayList<>(player.presidentCollection);
+            records = new HashMap<>();
+            for (Map.Entry<String, CampaignCardRecord> entry : player.cardRecords.entrySet()) {
+                records.put(entry.getKey(), entry.getValue().copy());
+            }
+            duplicates = new HashMap<>(player.duplicateCounts);
+            completions = new HashMap<>(player.setCompletions);
+        }
+    }
+
+    InventorySnapshot snapshotInventory() {
+        return new InventorySnapshot(this);
+    }
+
+    void restoreInventory(InventorySnapshot snapshot) {
+        pc = snapshot.pc;
+        presidentCollection.clear();
+        presidentCollection.addAll(snapshot.owned);
+        cardRecords.clear();
+        cardRecords.putAll(snapshot.records);
+        duplicateCounts.clear();
+        duplicateCounts.putAll(snapshot.duplicates);
+        setCompletions.clear();
+        setCompletions.putAll(snapshot.completions);
+        updateActiveDeck();
+    }
+
+    /*** V15.3 CAMPAIGN CARD RECORD METHODS ***/
+
+    public CampaignCardRecord getCardRecord(President president) {
+        return president == null ? null : getCardRecord(president.getName());
+    }
+
+    public CampaignCardRecord getCardRecord(String presidentName) {
+        CampaignCardRecord record = cardRecords.get(cardRecordKey(presidentName));
+        return record == null ? null : record.copy();
+    }
+
+    public List<CampaignCardRecord> getCardRecords() {
+        ArrayList<CampaignCardRecord> records = new ArrayList<CampaignCardRecord>();
+        for (CampaignCardRecord record : cardRecords.values()) {
+            if (record != null) {
+                records.add(record.copy());
+            }
+        }
+        Collections.sort(records, new Comparator<CampaignCardRecord>() {
+            @Override
+            public int compare(CampaignCardRecord r1, CampaignCardRecord r2) {
+                String name1 = r1 == null ? "" : r1.getCardName();
+                String name2 = r2 == null ? "" : r2.getCardName();
+                return name1.compareToIgnoreCase(name2);
+            }
+        });
+        return records;
+    }
+
+    public boolean isCardFavorite(President president) {
+        return president != null && isCardFavorite(president.getName());
+    }
+
+    public boolean isCardFavorite(String presidentName) {
+        CampaignCardRecord record = cardRecords.get(cardRecordKey(presidentName));
+        return record != null && record.isFavorite();
+    }
+
+    /**
+     * Backend support for the v15.4 favorite UI. The record can outlive current
+     * ownership so history remains intact if Sets later consume and return cards.
+     */
+    public boolean setCardFavorite(String presidentName, boolean favorite) {
+        CampaignCardRecord record = cardRecords.get(cardRecordKey(presidentName));
+        if (record == null) {
+            return false;
+        }
+        record.setFavorite(favorite);
+        return true;
+    }
+
+    public boolean setCardFavorite(President president, boolean favorite) {
+        return president != null && setCardFavorite(president.getName(), favorite);
+    }
+
+    public List<President> getFavoritePresidents() {
+        ArrayList<President> favorites = new ArrayList<President>();
+        for (President president : presidentCollection) {
+            if (president != null && isCardFavorite(president)) {
+                favorites.add(president);
+            }
+        }
+        return favorites;
+    }
+
+    /**
+     * Saves every historical record, not only currently owned cards. That keeps
+     * the format ready for future Sets/card-removal systems without changing the
+     * meaning of "first acquired".
+     */
+    public String getCardRecordsSaveString() {
+        ArrayList<String> keys = new ArrayList<String>(cardRecords.keySet());
+        Collections.sort(keys);
+
+        StringBuilder builder = new StringBuilder();
+        boolean first = true;
+        for (String key : keys) {
+            CampaignCardRecord record = cardRecords.get(key);
+            if (record == null || record.getCardName().trim().isEmpty()) {
+                continue;
+            }
+            if (!first) {
+                builder.append(";");
+            }
+            builder.append(record.toSaveString());
+            first = false;
+        }
+        return builder.toString();
+    }
+
+    /**
+     * Loads v15.3+ records. Bad individual rows are skipped rather than blocking
+     * the whole campaign. Any owned card missing a valid row receives a Legacy
+     * Save fallback record.
+     */
+    public void loadCardRecordsFromSaveString(String saveString) {
+        HashMap<String, CampaignCardRecord> loaded =
+                new HashMap<String, CampaignCardRecord>();
+
+        if (saveString != null && !saveString.trim().isEmpty()) {
+            String[] rows = saveString.split(";");
+            for (String row : rows) {
+                CampaignCardRecord record = CampaignCardRecord.fromSaveString(row);
+                if (record == null || record.getCardName().trim().isEmpty()) {
+                    continue;
+                }
+                loaded.put(cardRecordKey(record.getCardName()), record);
+            }
+        }
+
+        cardRecords.clear();
+        cardRecords.putAll(loaded);
+        ensureOwnedCardRecordsHaveLegacyFallback();
+    }
+
+    public void clearAllCardRecords() {
+        cardRecords.clear();
+    }
+
+    /**
+     * Applies v15.5 statistics from one completed playable Campaign match.
+     * Sim/Test Mode results are intentionally ignored so developer simulations
+     * cannot contaminate the player's personal card history.
+     *
+     * @return number of distinct card records updated
+     */
+    public int applyPlayableCardUsage(
+            CampaignMatchResult result,
+            long usedAtCampaignMillis,
+            long usedAtEpochMillis,
+            boolean tournamentTitleWon
+    ) {
+        return applyPlayableCardUsage(
+                result, usedAtCampaignMillis, usedAtEpochMillis,
+                tournamentTitleWon, ""
+        );
+    }
+
+    public int applyPlayableCardUsage(
+            CampaignMatchResult result,
+            long usedAtCampaignMillis,
+            long usedAtEpochMillis,
+            boolean tournamentTitleWon,
+            String leagueSeasonKey
+    ) {
+        if (result == null || !result.shouldApplyCampaignResult()) {
+            return 0;
+        }
+
+        CampaignMatchConfig config = result.getConfig();
+        if (config == null || !config.isPlayableExecutionMode()) {
+            return 0;
+        }
+
+        int updatedRecords = 0;
+        for (CampaignMatchResult.CardUsageSummary summary : result.getCardUsageSummaries()) {
+            if (summary == null || summary.getCardName() == null
+                    || summary.getCardName().trim().isEmpty()
+                    || summary.getTimesPlayed() <= 0) {
+                continue;
+            }
+
+            CampaignCardRecord record = getOrCreateCardRecordInternal(summary.getCardName());
+            record.recordPlayableMatchUsage(
+                    config.getMatchType(),
+                    result.didPlayerWin(),
+                    summary.getTimesPlayed(),
+                    summary.getTimesWon(),
+                    summary.getTimesLost(),
+                    summary.getMarqueePlays(),
+                    summary.getTotalScore(),
+                    summary.getHighestScore(),
+                    summary.getElectionYearWins(),
+                    summary.getPolicyPlayCounts(),
+                    usedAtCampaignMillis,
+                    usedAtEpochMillis,
+                    tournamentTitleWon,
+                    leagueSeasonKey
+            );
+            updatedRecords++;
+        }
+        return updatedRecords;
+    }
+
+    private CampaignCardRecord getOrCreateCardRecordInternal(String presidentName) {
+        String key = cardRecordKey(presidentName);
+        CampaignCardRecord record = cardRecords.get(key);
+        if (record == null) {
+            record = CampaignCardRecord.unknown(presidentName);
+            cardRecords.put(key, record);
+        }
+        return record;
+    }
+
+    private void ensureOwnedCardRecordsHaveLegacyFallback() {
+        for (President president : presidentCollection) {
+            if (president == null) {
+                continue;
+            }
+            String key = cardRecordKey(president.getName());
+            if (!cardRecords.containsKey(key)) {
+                cardRecords.put(key, CampaignCardRecord.legacy(president.getName()));
+            }
+        }
+    }
+
+    private String cardRecordKey(String presidentName) {
+        return CampaignCardRecord.normalizeCardName(presidentName);
     }
 
     public boolean ownsPresident(President president) {
@@ -515,16 +925,17 @@ public class CampaignPlayer {
     }
 
     public boolean ownsPresident(String presidentName) {
-        if (presidentName == null) {
-            return false;
-        }
+        return findOwnedPresident(presidentName) != null;
+    }
 
+    int countOwnedForTournament(CampaignTournament tournament) {
+        int count = 0;
         for (President owned : presidentCollection) {
-            if (owned != null && presidentName.equalsIgnoreCase(owned.getName())) {
-                return true;
+            if (tournament.matchesPresident(owned)) {
+                count++;
             }
         }
-        return false;
+        return count;
     }
 
     /**
@@ -563,7 +974,7 @@ public class CampaignPlayer {
      */
     public String getCollectionSummary() {
         StringBuilder summary = new StringBuilder();
-        summary.append(name).append("'s President Collection (")
+        summary.append(name).append("'s Card Collection (")
                 .append(presidentCollection.size()).append(" cards):");
 
         if (presidentCollection.isEmpty()) {
@@ -584,10 +995,13 @@ public class CampaignPlayer {
     }
 
     /**
-     * Clears the collection. Mostly for tests / resetting campaign state.
+     * Clears current ownership while preserving lifetime card records. A truly
+     * new campaign creates a new CampaignPlayer; future Sets can remove cards
+     * without erasing their acquisition history.
      */
     public void clearPresidentCollection() {
         presidentCollection.clear();
+        duplicateCounts.clear();
         updateActiveDeck();
     }
 
@@ -729,7 +1143,7 @@ public class CampaignPlayer {
         customActiveDeck = syncedDeck;
     }
 
-    private President findOwnedPresident(String presidentName) {
+    President findOwnedPresident(String presidentName) {
         if (presidentName == null) {
             return null;
         }

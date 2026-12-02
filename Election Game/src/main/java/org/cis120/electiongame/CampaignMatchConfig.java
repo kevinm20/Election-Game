@@ -35,6 +35,7 @@ public class CampaignMatchConfig {
 
     private final List<President> playerPresidentDeck;
     private final List<President> cpuPresidentDeck;
+    private final boolean customPlayerDeck;
     private final int startingHandSize;
 
     private final String tournamentId;
@@ -45,6 +46,7 @@ public class CampaignMatchConfig {
     private final int electionStartYear;
     private final int electionEndYear;
 
+    private final Double leagueCpuAccuracy;
     private final String leagueDivisionId;
     private final String leagueDivisionName;
     private final int leagueGameNumber;
@@ -65,6 +67,7 @@ public class CampaignMatchConfig {
 
         this.playerPresidentDeck = immutableCopy(builder.playerPresidentDeck);
         this.cpuPresidentDeck = immutableCopy(builder.cpuPresidentDeck);
+        this.customPlayerDeck = builder.customPlayerDeck;
         this.startingHandSize = builder.startingHandSize <= 0
                 ? DEFAULT_STARTING_HAND_SIZE
                 : builder.startingHandSize;
@@ -77,6 +80,7 @@ public class CampaignMatchConfig {
         this.electionStartYear = builder.electionStartYear;
         this.electionEndYear = builder.electionEndYear;
 
+        this.leagueCpuAccuracy = builder.leagueCpuAccuracy;
         this.leagueDivisionId = cleanOrDefault(builder.leagueDivisionId, "");
         this.leagueDivisionName = cleanOrDefault(builder.leagueDivisionName, "");
         this.leagueGameNumber = builder.leagueGameNumber;
@@ -94,6 +98,11 @@ public class CampaignMatchConfig {
             String playerName, String difficulty,
             List<President> playerPresidentDeck, List<President> cpuPresidentDeck
     ) {
+        return quickPlay(playerName, difficulty, playerPresidentDeck, cpuPresidentDeck, false);
+    }
+
+    static CampaignMatchConfig quickPlay(String playerName, String difficulty,
+            List<President> playerPresidentDeck, List<President> cpuPresidentDeck, boolean customPlayerDeck) {
         String cleanDifficulty = normalizeDifficulty(difficulty);
         return CampaignMatchConfig.builder()
                 .matchId("QUICK_PLAY_" + cleanDifficulty.toUpperCase())
@@ -102,6 +111,7 @@ public class CampaignMatchConfig {
                 .executionMode(EXECUTION_MODE_PLAYABLE)
                 .playerName(playerName)
                 .cpuName(cleanDifficulty + " CPU")
+                .customPlayerDeck(customPlayerDeck)
                 .difficulty(cleanDifficulty)
                 .playerPresidentDeck(playerPresidentDeck)
                 .cpuPresidentDeck(cpuPresidentDeck)
@@ -163,6 +173,7 @@ public class CampaignMatchConfig {
                 .playerPresidentDeck(playerPresidentDeck)
                 .cpuPresidentDeck(cpuPresidentDeck)
                 .startingHandSize(DEFAULT_STARTING_HAND_SIZE)
+                .leagueCpuAccuracy(division.getCpuAiDifficulty())
                 .leagueDivisionId(division.getId())
                 .leagueDivisionName(division.getName())
                 .leagueGameNumber(cleanGameNumber)
@@ -247,6 +258,10 @@ public class CampaignMatchConfig {
         return electionStartYear + "-" + electionEndYear;
     }
 
+    Double getLeagueCpuAccuracy() {
+        return leagueCpuAccuracy;
+    }
+
     public String getLeagueDivisionId() {
         return leagueDivisionId;
     }
@@ -269,6 +284,10 @@ public class CampaignMatchConfig {
 
     public boolean isLeagueMatch() {
         return MATCH_TYPE_LEAGUE.equals(matchType);
+    }
+
+    boolean usedCustomPlayerDeck() {
+        return customPlayerDeck;
     }
 
     public boolean isQuickPlayMatch() {
@@ -319,6 +338,7 @@ public class CampaignMatchConfig {
                 .matchTitle(matchTitle)
                 .matchType(matchType)
                 .executionMode(newExecutionMode)
+                .customPlayerDeck(customPlayerDeck)
                 .playerName(playerName)
                 .cpuName(cpuName)
                 .difficulty(difficulty)
@@ -331,6 +351,7 @@ public class CampaignMatchConfig {
                 .tournamentRound(tournamentRound)
                 .useEraElectionDeck(useEraElectionDeck)
                 .electionYearRange(electionStartYear, electionEndYear)
+                .leagueCpuAccuracy(leagueCpuAccuracy)
                 .leagueDivisionId(leagueDivisionId)
                 .leagueDivisionName(leagueDivisionName)
                 .leagueGameNumber(leagueGameNumber)
@@ -398,6 +419,7 @@ public class CampaignMatchConfig {
         private String cpuName;
         private String difficulty = "Medium";
 
+        private boolean customPlayerDeck;
         private List<President> playerPresidentDeck = new ArrayList<President>();
         private List<President> cpuPresidentDeck = new ArrayList<President>();
         private int startingHandSize = DEFAULT_STARTING_HAND_SIZE;
@@ -410,6 +432,7 @@ public class CampaignMatchConfig {
         private int electionStartYear;
         private int electionEndYear;
 
+        private Double leagueCpuAccuracy;
         private String leagueDivisionId;
         private String leagueDivisionName;
         private int leagueGameNumber;
@@ -450,6 +473,11 @@ public class CampaignMatchConfig {
 
         public Builder difficulty(String difficulty) {
             this.difficulty = difficulty;
+            return this;
+        }
+
+        private Builder customPlayerDeck(boolean customPlayerDeck) {
+            this.customPlayerDeck = customPlayerDeck;
             return this;
         }
 
@@ -496,6 +524,11 @@ public class CampaignMatchConfig {
         public Builder electionYearRange(int electionStartYear, int electionEndYear) {
             this.electionStartYear = electionStartYear;
             this.electionEndYear = electionEndYear;
+            return this;
+        }
+
+        private Builder leagueCpuAccuracy(Double accuracy) {
+            this.leagueCpuAccuracy = accuracy;
             return this;
         }
 
